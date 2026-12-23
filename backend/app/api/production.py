@@ -1,0 +1,62 @@
+from fastapi import APIRouter,Depends,HTTPException,Response
+from sqlalchemy import select,update
+from sqlalchemy.orm import Session
+from app.database.connection import get_db
+from app.database.models import Asset,Project,Scene,Shot
+from app.schemas.production import SceneCreate,SceneRead,SceneUpdate,ShotCreate,ShotRead,ShotUpdate
+from pydantic import BaseModel,Field
+router=APIRouter(tags=["production planning"])
+class AssetInput(BaseModel):
+    asset_type:str=Field(pattern="^(image|video|audio|subtitle|render|reference)$");relative_path:str=Field(min_length=1,max_length=500);provider:str=Field(default="user",max_length=100);provenance:str="{}"
+
+def scene_or_404(db:Session,id:str):
+    item=db.get(Scene,id)
+    if not item:raise HTTPException(404,"Scene not found")
+    return item
+def shot_or_404(db:Session,id:str):
+    item=db.get(Shot,id)
+    if not item:raise HTTPException(404,"Shot not found")
+    return item
+def stale_shot_assets(db:Session,shot_ids:list[str]):
+    if shot_ids:db.execute(update(Asset).where(Asset.shot_id.in_(shot_ids)).values(stale=True,approved=False))
+
+@router.get("/projects/{project_id}/scenes",response_model=list[SceneRead])
+def scenes(project_id:str,db:Session=Depends(get_db)):
+    if not db.get(Project,project_id):raise HTTPException(404,"Project not found")
+    return list(db.scalars(select(Scene).where(Scene.project_id==project_id).order_by(Scene.position)))
+@router.post("/projects/{project_id}/scenes",response_model=SceneRead,status_code=201)
+def create_scene(project_id:str,payload:SceneCreate,db:Session=Depends(get_db)):
+    if not db.get(Project,project_id):raise HTTPException(404,"Project not found")
+    item=Scene(project_id=project_id,**payload.model_dump());db.add(item);db.commit();db.refresh(item);return item
+@router.patch("/scenes/{scene_id}",response_model=SceneRead)
+def update_scene(scene_id:str,payload:SceneUpdate,db:Session=Depends(get_db)):
+    item=scene_or_404(db,scene_id);changed=set(payload.model_dump(exclude_unset=True))
+    for k,v in payload.model_dump(exclude_unset=True).items():setattr(item,k,v)
+    if changed-{"approved","status","position"}:
+        item.version+=1;item.approved=False;stale_shot_assets(db,[x.id for x in item.shots])
+    db.commit();db.refresh(item);return item
+@router.delete("/scenes/{scene_id}",status_code=204)
+def delete_scene(scene_id:str,db:Session=Depends(get_db)):
+    item=scene_or_404(db,scene_id);db.delete(item);db.commit();return Response(status_code=204)
+@router.post("/scenes/{scene_id}/shots",response_model=ShotRead,status_code=201)
+def create_shot(scene_id:str,payload:ShotCreate,db:Session=Depends(get_db)):
+    scene_or_404(db,scene_id);item=Shot(scene_id=scene_id,**payload.model_dump());db.add(item);db.commit();db.refresh(item);return item
+@router.get("/scenes/{scene_id}/shots",response_model=list[ShotRead])
+def shots(scene_id:str,db:Session=Depends(get_db)):
+    scene_or_404(db,scene_id);return list(db.scalars(select(Shot).where(Shot.scene_id==scene_id).order_by(Shot.position)))
+@router.patch("/shots/{shot_id}",response_model=ShotRead)
+def update_shot(shot_id:str,payload:ShotUpdate,db:Session=Depends(get_db)):
+    item=shot_or_404(db,shot_id);changed=set(payload.model_dump(exclude_unset=True))
+    for k,v in payload.model_dump(exclude_unset=True).items():setattr(item,k,v)
+    if changed-{"approved","position"}:item.version+=1;item.approved=False;stale_shot_assets(db,[item.id])
+    db.commit();db.refresh(item);return item
+@router.post("/shots/{shot_id}/assets",status_code=201)
+def register_asset(shot_id:str,payload:AssetInput,db:Session=Depends(get_db)):
+    shot=shot_or_404(db,shot_id)
+    if payload.relative_path.startswith(("/","\\")) or ".." in payload.relative_path.replace("\\","/").split("/"):raise HTTPException(400,"Asset path must be project-relative")
+    scene=scene_or_404(db,shot.scene_id);item=Asset(project_id=scene.project_id,shot_id=shot.id,**payload.model_dump());db.add(item);db.commit();db.refresh(item);return {"id":item.id,"stale":item.stale,"approved":item.approved}
+@router.get("/projects/{project_id}/manifest")
+def manifest(project_id:str,db:Session=Depends(get_db)):
+    if not db.get(Project,project_id):raise HTTPException(404,"Project not found")
+    scenes=list(db.scalars(select(Scene).where(Scene.project_id==project_id).order_by(Scene.position)))
+    return {"project_id":project_id,"scene_count":len(scenes),"shot_count":sum(len(s.shots) for s in scenes),"estimated_duration_seconds":sum(s.estimated_duration_seconds for s in scenes),"scenes":[{"id":s.id,"position":s.position,"title":s.title,"version":s.version,"approved":s.approved,"shots":[{"id":x.id,"position":x.position,"version":x.version,"approved":x.approved,"stale_assets":sum(1 for a in x.assets if a.stale)} for x in s.shots]} for s in scenes]}

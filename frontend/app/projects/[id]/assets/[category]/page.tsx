@@ -1,0 +1,14 @@
+"use client";
+import Link from "next/link";
+import {useEffect,useState} from "react";
+import {useParams} from "next/navigation";
+import {api} from "../../../../../lib/api";
+const API=process.env.NEXT_PUBLIC_API_URL??"http://localhost:8000";
+type Asset={id:string;asset_type:string;relative_path:string;provider:string;approved:boolean;stale:boolean;created_at:string;content_url:string;provenance:Record<string,unknown>};
+const config={images:{title:"Generated images",types:"image"},clips:{title:"Generated clips",types:"video"},audio:{title:"Generated audio",types:"audio"},final:{title:"Final videos",types:"render,export"}} as const;
+export default function AssetLibrary(){
+ const{id,category}=useParams<{id:string;category:keyof typeof config}>(),[assets,setAssets]=useState<Asset[]>([]),[error,setError]=useState("");const selected=config[category]??config.images;
+ async function load(){try{setAssets(await api<Asset[]>(`/assets/projects/${id}?asset_type=${selected.types}`));setError("")}catch(e){setError(e instanceof Error?e.message:"Unable to load assets")}}
+ useEffect(()=>{void load()},[id,selected.types]);
+ async function approve(assetId:string){try{await api(`/assets/${assetId}/approve`,{method:"POST"});await load()}catch(e){setError(e instanceof Error?e.message:"Approval failed")}}
+ return <><div className="eyebrow">Project asset library</div><h1 className="title">{selected.title}</h1><div style={{display:"flex",gap:8,marginBottom:20}}><Link className="button" href={`/projects/${id}/assets/images`}>Images</Link><Link className="button" href={`/projects/${id}/assets/clips`}>Clips</Link><Link className="button" href={`/projects/${id}/assets/final`}>Final videos</Link><Link className="button" href="/projects">Back to projects</Link></div>{error&&<div className="card error">{error}</div>}<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(280px,1fr))",gap:16}}>{assets.map(asset=><article className="card" key={asset.id}>{asset.asset_type==="image"?<img src={`${API}${asset.content_url}`} alt={asset.relative_path} style={{width:"100%",aspectRatio:"16/9",objectFit:"contain",background:"#080a10",borderRadius:10}}/>:<video controls preload="metadata" style={{width:"100%",aspectRatio:"16/9",background:"#080a10",borderRadius:10}} src={`${API}${asset.content_url}`}/>}<h3 style={{wordBreak:"break-word"}}>{asset.relative_path.split("/").pop()}</h3><div className="muted">{asset.provider} · {asset.approved?"approved":"not approved"}{asset.stale?" · stale":""}</div><div style={{display:"flex",gap:8,marginTop:12}}><a className="button" href={`${API}${asset.content_url}`} download>Open / download</a>{!asset.approved&&<button className="button" onClick={()=>approve(asset.id)}>Approve</button>}</div></article>)}{!assets.length&&!error&&<div className="card muted">No {selected.title.toLowerCase()} have been created for this project yet.</div>}</div></>}
