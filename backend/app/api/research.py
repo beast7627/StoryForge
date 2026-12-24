@@ -7,6 +7,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from app.jobs.manager import settle_research_session
 
 from app.core.config import settings
 from app.database.connection import SessionLocal, get_db
@@ -57,11 +58,37 @@ def parse_json(text: str) -> dict[str, Any]:
         result = json.loads(cleaned)
     except json.JSONDecodeError as exc:
         raise HTTPException(502, f"Gemini returned an invalid research report: {exc.msg}") from exc
-    if not isinstance(result, dict) or not isinstance(result.get("ideas"), list):
+    if not isinstance(result, dict) or not isinstance(result.get("ideas"), list) or not result["ideas"]:
         raise HTTPException(502, "Gemini research report did not contain video ideas")
+    if result.get("summary") is not None and not isinstance(result["summary"], str):
+        raise HTTPException(502, "Gemini returned an invalid research summary")
+    ids = set()
     for index, idea in enumerate(result["ideas"], 1):
-        if isinstance(idea, dict):
-            idea.setdefault("id", f"idea-{index}")
+        if not isinstance(idea, dict):
+            raise HTTPException(502, f"Gemini returned an invalid video idea at position {index}")
+        idea_id = idea.setdefault("id", f"idea-{index}")
+        if not isinstance(idea_id, str) or not idea_id.strip() or idea_id in ids:
+            raise HTTPException(502, f"Gemini returned a missing or duplicate video idea ID at position {index}")
+        ids.add(idea_id)
+        for field in ("title", "angle", "video_type", "premise"):
+            if idea.get(field) is not None and not isinstance(idea[field], str):
+                raise HTTPException(502, f"Gemini returned an invalid {field} for video idea {index}")
+        for field in ("outline", "source_urls", "fact_safety_notes"):
+            if field in idea and (not isinstance(idea[field], list) or any(not isinstance(x, str) for x in idea[field])):
+                raise HTTPException(502, f"Gemini returned an invalid {field} for video idea {index}")
+    for field in ("confirmed_facts", "reported_claims", "rumors_and_theories", "conflicts", "sources"):
+        entries = result.get(field, [])
+        if not isinstance(entries, list) or any(not isinstance(item, dict) for item in entries):
+            raise HTTPException(502, f"Gemini returned an invalid {field} section")
+        for item in entries:
+            for text_field in ("claim", "confidence", "warning", "topic", "url", "title", "publisher", "published_at", "source_type"):
+                if item.get(text_field) is not None and not isinstance(item[text_field], str):
+                    raise HTTPException(502, f"Gemini returned an invalid {text_field} in {field}")
+            for array in ("source_urls", "positions"):
+                if array in item or (field == "conflicts" and array == "positions"):
+                    values = item.get(array)
+                    if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
+                        raise HTTPException(502, f"Gemini returned invalid {array} in {field}")
     return result
 
 
@@ -104,7 +131,7 @@ def research_parts(session: ResearchSession) -> list[dict[str, Any]]:
     video_count = 0
     for url in json.loads(session.source_urls or "[]"):
         hostname = (urlparse(url).hostname or "").lower()
-        if (hostname == "youtu.be" or hostname.endswith("youtube.com")) and video_count < settings.gemini_max_video_references:
+        if (hostname in {"youtu.be", "youtube.com"} or hostname.endswith(".youtube.com")) and video_count < settings.gemini_max_video_references:
             parts.append({"file_data": {"file_uri": url}})
             video_count += 1
     return parts
@@ -185,8 +212,13 @@ async def execute_research_job(job_id: str, session_id: str) -> None:
             db.commit()
         except Exception as exc:
             db.rollback();job=db.get(Job,job_id);session=db.get(ResearchSession,session_id)
-            if job:job.status=JobStatus.FAILED;job.message=str(exc)[:2000]
-            if session:session.status="complete" if had_report else "failed";session.report=previous_report;session.error=str(exc)[:2000]
+            cancelled = job is not None and job.cancel_requested
+            if job:
+                job.status = JobStatus.CANCELLED if cancelled else JobStatus.FAILED
+                job.message = "Research cancelled" if cancelled else str(exc)[:2000]
+            if session:
+                session.report = previous_report
+                settle_research_session(session, cancelled=cancelled, message=str(exc)[:2000])
             db.commit()
 
 

@@ -48,3 +48,22 @@ def test_approved_draft_and_isolated_scene_preview(client, monkeypatch, tmp_path
     assert preview["asset_type"] == "scene_preview"
     assert rendered[2:] == [(selected, True)]
     assert client.get(draft["content_url"]).content == b"mock scenemock scene"
+    rendered.clear()
+    job = client.post(f"{story_url}/draft").raise_for_status().json()["job_id"]
+    asyncio.run(drafts.execute_draft(job, {"story_id": story["id"]}))
+    assert rendered == [(scene_ids[0], False)]
+
+    revised = client.patch(story_url, json={"content": "A revised script."}).raise_for_status().json()
+    assert not revised["approved"]
+    client.patch(story_url, json={"approved": True}).raise_for_status()
+
+    async def generate(self, prompt):
+        assert "A revised script." in prompt
+        return '{"chapters":[{"title":"New chapter","scenes":[{"title":"New scene","description":"New action","estimated_duration_seconds":2,"shots":[{"description":"New shot","visual_prompt":"New image","duration_seconds":2}]}]}]}'
+
+    monkeypatch.setattr(drafts.OllamaProvider, "generate", generate)
+    rendered.clear()
+    job = client.post(f"{story_url}/draft").raise_for_status().json()["job_id"]
+    asyncio.run(drafts.execute_draft(job, {"story_id": story["id"]}))
+    assert client.get(f"/api/v1/draft-jobs/{job}/asset").status_code == 200
+    assert len(rendered) == 1 and rendered[0][0] not in scene_ids

@@ -1,7 +1,9 @@
 import asyncio
+import hashlib
 import json
 import re
 import secrets
+import shutil
 import tempfile
 import textwrap
 from pathlib import Path
@@ -11,16 +13,101 @@ from sqlalchemy import select
 
 from app.core.config import settings
 from app.database.connection import SessionLocal
-from app.database.models import Asset, Chapter, Job, JobStatus, Scene, Story
+from app.database.models import Asset, AuditEvent, Chapter, Job, JobStatus, Scene, Story
 from app.image_generation.providers.comfyui import ComfyUIProvider
 from app.production.planner import parse_plan, planning_prompt, save_plan
+from app.production.metadata import parse_provenance
 from app.inference.providers.ollama import OllamaProvider
+
+
+def script_revision(story):
+    return [story.title, story.premise, story.outline, story.content, story.project.target_duration_seconds]
+
+
+def revision_key(revision):
+    return hashlib.sha256(json.dumps(revision, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def scene_revision(scene):
+    return [
+        scene.version, scene.project.resolution, scene.project.frame_rate,
+        [[shot.id, shot.version, shot.position,
+          sorted(asset.id for asset in shot.assets if asset.approved and not asset.stale)]
+         for shot in scene.shots],
+    ]
+
+
+def reusable_preview(db, scene, root):
+    candidates = db.scalars(select(Asset).where(
+        Asset.project_id == scene.project_id, Asset.asset_type == "scene_preview", Asset.stale.is_(False),
+    ).order_by(Asset.created_at.desc(), Asset.id.desc()))
+    for asset in candidates:
+        info = parse_provenance(asset.provenance)
+        if info.get("scene_id") != scene.id or info.get("scene_revision") != scene_revision(scene):
+            continue
+        path = (root / asset.relative_path).resolve()
+        if root in path.parents and path.is_file():
+            return path
+
+
+async def scenes_for_draft(db, job, story, cancelled):
+    revision = script_revision(story)
+    events = list(db.scalars(select(AuditEvent).where(
+        AuditEvent.entity_type == "story", AuditEvent.entity_id == story.id,
+        AuditEvent.action.in_(["draft.scene_plan", "story.script_changed"]),
+    ).order_by(AuditEvent.id.desc())))
+    query = (select(Scene).outerjoin(Chapter, Scene.chapter_id == Chapter.id)
+             .where(Scene.project_id == story.project_id,
+                    (Scene.chapter_id.is_(None)) | (Chapter.story_id == story.id))
+             .order_by(Scene.position, Scene.id))
+    scenes = list(db.scalars(query))
+    if events and events[0].action == "draft.scene_plan":
+        snapshot = json.loads(events[0].detail)
+        if snapshot["revision"] == revision_key(revision):
+            ids = set(snapshot["scene_ids"])
+            current = [scene for scene in scenes if scene.id in ids or (
+                scene.chapter_id is None and scene.created_at > events[0].created_at
+            )]
+            if current:
+                return current
+    elif events and not any(event.action == "draft.scene_plan" for event in events):
+        current = [scene for scene in scenes if scene.created_at > events[0].created_at]
+        if current:
+            record_plan(db, story, revision, current)
+            db.commit()
+            return current
+    elif not events and scenes and story.updated_at <= max(scene.created_at for scene in scenes):
+        record_plan(db, story, revision, scenes)
+        db.commit()
+        return scenes
+
+    job.message = "Planning scenes from the approved script"
+    db.commit()
+    prompt = planning_prompt(story, story.project.target_duration_minutes, target_seconds=revision[-1])
+    plan = parse_plan(await OllamaProvider().generate(prompt))
+    db.refresh(story)
+    if await cancelled() or not story.approved or script_revision(story) != revision:
+        raise RuntimeError("The approved script changed during planning. Build the draft again.")
+    existing_ids = set(db.scalars(query.with_only_columns(Scene.id)))
+    save_plan(db, story, plan)
+    db.flush()
+    current = [scene for scene in db.scalars(query) if scene.id not in existing_ids]
+    record_plan(db, story, revision, current)
+    db.commit()
+    return current
+
+
+def record_plan(db, story, revision, scenes):
+    db.add(AuditEvent(
+        action="draft.scene_plan", entity_type="story", entity_id=story.id,
+        detail=json.dumps({"revision": revision_key(revision), "scene_ids": [scene.id for scene in scenes]}),
+    ))
 
 
 async def ffmpeg(args, cwd, cancelled):
     with tempfile.TemporaryFile() as log:
         process = await asyncio.create_subprocess_exec(
-            "ffmpeg", "-nostdin", "-y", "-loglevel", "error", *map(str, args), cwd=cwd, stderr=log,
+            shutil.which("ffmpeg") or "ffmpeg", "-nostdin", "-y", "-loglevel", "error", *map(str, args), cwd=cwd, stderr=log,
         )
         try:
             async with asyncio.timeout(1800):
@@ -120,24 +207,8 @@ async def execute_draft(job_id, payload):
                 if not story or not story.approved or not story.content.strip():
                     raise RuntimeError("The script must still be approved and nonempty.")
                 project = story.project
-                query = (select(Scene).outerjoin(Chapter, Scene.chapter_id == Chapter.id)
-                         .where(Scene.project_id == project.id,
-                                (Scene.chapter_id.is_(None)) | (Chapter.story_id == story.id))
-                         .order_by(Scene.position, Scene.id))
-                scenes = list(db.scalars(query))
-                if not scenes:
-                    job.message = "Planning scenes with Ollama"
-                    db.commit()
-                    prompt = planning_prompt(story, project.target_duration_minutes,
-                                             target_seconds=project.target_duration_seconds)
-                    plan = parse_plan(await OllamaProvider().generate(prompt))
-                    db.refresh(story)
-                    if await cancelled() or not story.approved:
-                        raise RuntimeError("Planning stopped before saving scenes.")
-                    if not db.scalar(query.limit(1)):
-                        save_plan(db, story, plan)
-                        db.commit()
-                    scenes = list(db.scalars(query))
+                revision = script_revision(story)
+                scenes = await scenes_for_draft(db, job, story, cancelled)
             else:
                 scene = db.get(Scene, scene_id)
                 if not scene:
@@ -158,13 +229,25 @@ async def execute_draft(job_id, payload):
                     job.progress = 10 + 80 * index / len(scenes)
                     job.message = f"Rendering scene {index + 1} of {len(scenes)}"
                     db.commit()
-                    parts.append(await render_scene(scene, root, work, template, bool(scene_id), cancelled))
+                    source = reusable_preview(db, scene, root) if story_id else None
+                    if source:
+                        cached = work / f"{uuid4().hex}.mp4"
+                        shutil.copyfile(source, cached)
+                        parts.append(cached)
+                    else:
+                        if scene_id:
+                            payload = {**payload, "scene_revision": scene_revision(scene)}
+                        parts.append(await render_scene(scene, root, work, template, bool(scene_id), cancelled))
                 output = parts[0]
                 if story_id:
                     output = work / f"draft-{uuid4().hex}.mp4"
                     await join(parts, output, work, cancelled)
                 if await cancelled():
                     raise RuntimeError("Cancelled")
+                if story_id:
+                    db.refresh(story)
+                    if not story.approved or script_revision(story) != revision:
+                        raise RuntimeError("The approved script changed during rendering. Build the draft again.")
                 output.replace(destination / output.name)
                 asset = Asset(project_id=project.id, asset_type="scene_preview" if scene_id else "render",
                               relative_path=f"renders/{output.name}", provider="ffmpeg",

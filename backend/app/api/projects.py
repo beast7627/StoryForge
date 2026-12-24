@@ -1,3 +1,4 @@
+import json
 import shutil
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from app.core.config import settings
 from app.database.connection import get_db
 from app.database.models import Asset, AuditEvent, Chapter, Character, MemoryFact, Project, ProjectStatus, Scene, Shot, Story, Timeline, TimelineItem
 from app.schemas.project import ProjectCreate, ProjectRead, ProjectUpdate
+from app.production.metadata import parse_provenance
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
@@ -72,13 +74,14 @@ def update_project(project_id: str, payload: ProjectUpdate, db: Session = Depend
 def duplicate_project(project_id: str, db: Session = Depends(get_db)) -> Project:
     original = get_project(project_id, db)
     fields = {column.name: getattr(original, column.name) for column in Project.__table__.columns if column.name not in {"id", "name", "created_at", "updated_at", "status"}}
-    copy = Project(**fields, name=f"{original.name} Copy", status=ProjectStatus.DRAFT)
+    suffix = " Copy"
+    copy = Project(**fields, name=original.name[:160 - len(suffix)].rstrip() + suffix, status=ProjectStatus.DRAFT)
     db.add(copy)
     db.flush()
     source, target = _project_dir(original.id), _project_dir(copy.id)
     if source.exists():
         shutil.copytree(source, target)
-    story_map={};chapter_map={};scene_map={};shot_map={};asset_map={}
+    story_map={};chapter_map={};scene_map={};shot_map={};asset_map={};timeline_map={};cloned_assets=[]
     for original_story in db.scalars(select(Story).where(Story.project_id==original.id).order_by(Story.created_at)):
         cloned=Story(project_id=copy.id,title=original_story.title,premise=original_story.premise,outline=original_story.outline,content=original_story.content,approved=False);db.add(cloned);db.flush();story_map[original_story.id]=cloned.id
         for chapter in original_story.chapters:
@@ -94,11 +97,18 @@ def duplicate_project(project_id: str, db: Session = Depends(get_db)) -> Project
             shot_fields={column.name:getattr(shot,column.name) for column in Shot.__table__.columns if column.name not in {"id","scene_id","created_at","updated_at"}};shot_fields["approved"]=False
             cloned_shot=Shot(scene_id=cloned.id,**shot_fields);db.add(cloned_shot);db.flush();shot_map[shot.id]=cloned_shot.id
     for asset in db.scalars(select(Asset).where(Asset.project_id==original.id).order_by(Asset.created_at)):
-        cloned=Asset(project_id=copy.id,shot_id=shot_map.get(asset.shot_id),asset_type=asset.asset_type,relative_path=asset.relative_path,provider=asset.provider,provenance=asset.provenance,stale=asset.stale,approved=False);db.add(cloned);db.flush();asset_map[asset.id]=cloned.id
+        cloned=Asset(project_id=copy.id,shot_id=shot_map.get(asset.shot_id),asset_type=asset.asset_type,relative_path=asset.relative_path,provider=asset.provider,provenance=asset.provenance,stale=asset.stale,approved=False);db.add(cloned);db.flush();asset_map[asset.id]=cloned.id;cloned_assets.append(cloned)
     for timeline in db.scalars(select(Timeline).where(Timeline.project_id==original.id).order_by(Timeline.created_at)):
-        cloned=Timeline(project_id=copy.id,name=timeline.name,kind=timeline.kind,resolution=timeline.resolution,frame_rate=timeline.frame_rate);db.add(cloned);db.flush()
+        cloned=Timeline(project_id=copy.id,name=timeline.name,kind=timeline.kind,resolution=timeline.resolution,frame_rate=timeline.frame_rate);db.add(cloned);db.flush();timeline_map[timeline.id]=cloned.id
         for item in timeline.items:
             if item.asset_id in asset_map:db.add(TimelineItem(timeline_id=cloned.id,asset_id=asset_map[item.asset_id],position=item.position,track=item.track,start_seconds=item.start_seconds,duration_seconds=item.duration_seconds,transition=item.transition))
+    for asset in cloned_assets:
+        metadata = parse_provenance(asset.provenance)
+        for field, mapping in (("scene_id", scene_map), ("story_id", story_map), ("timeline_id", timeline_map)):
+            value = metadata.get(field)
+            if isinstance(value, str) and value in mapping:
+                metadata[field] = mapping[value]
+        asset.provenance = json.dumps(metadata)
     _record(db, "project.duplicated", copy)
     db.commit()
     db.refresh(copy)

@@ -15,8 +15,8 @@ def _command_version(command: str, args: list[str]) -> dict[str, Any]:
         return {"available": False, "path": None, "version": None}
     try:
         result = subprocess.run([executable, *args], capture_output=True, text=True, timeout=3, check=False)
-        line = (result.stdout or result.stderr).splitlines()[0]
-        return {"available": True, "path": executable, "version": line[:300]}
+        lines = (result.stdout or result.stderr).splitlines()
+        return {"available": result.returncode == 0, "path": executable, "version": lines[0][:300] if lines else None}
     except (OSError, subprocess.SubprocessError) as exc:
         return {"available": True, "path": executable, "version": None, "error": str(exc)}
 

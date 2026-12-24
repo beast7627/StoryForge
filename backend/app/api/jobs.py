@@ -1,14 +1,16 @@
 import asyncio,json
 from fastapi import APIRouter, Depends, HTTPException,Request
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.database.connection import SessionLocal,get_db
 from app.database.models import Job, JobStatus
+from app.jobs.manager import research_session_for_job, settle_research_session
 from app.schemas.job import JobRead
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
+
 
 def serialize(job:Job)->dict:
     return {"id":job.id,"project_id":job.project_id,"job_type":job.job_type,"status":job.status.value,"progress":job.progress,"message":job.message,"cancellable":job.cancellable,"attempts":job.attempts,"max_attempts":job.max_attempts,"cancel_requested":job.cancel_requested,"worker_id":job.worker_id,"created_at":job.created_at.isoformat(),"updated_at":job.updated_at.isoformat()}
@@ -46,12 +48,19 @@ def cancel_job(job_id: str, db: Session = Depends(get_db)) -> Job:
         raise HTTPException(status_code=404, detail="Job not found")
     if not job.cancellable or job.status not in {JobStatus.QUEUED, JobStatus.RUNNING}:
         raise HTTPException(status_code=409, detail="Job cannot be cancelled")
-    job.cancel_requested = True
-    if job.status == JobStatus.QUEUED:
-        job.status = JobStatus.CANCELLED
-        job.message = "Cancelled before execution"
+    queued = db.execute(update(Job).where(
+        Job.id == job_id, Job.status == JobStatus.QUEUED, Job.cancellable.is_(True),
+    ).values(status=JobStatus.CANCELLED, cancel_requested=True, message="Cancelled before execution")).rowcount
+    if queued:
+        session = research_session_for_job(db, job)
+        if session:
+            settle_research_session(session, cancelled=True)
     else:
-        job.message = "Cancellation requested"
+        running = db.execute(update(Job).where(
+            Job.id == job_id, Job.status == JobStatus.RUNNING, Job.cancellable.is_(True),
+        ).values(cancel_requested=True, message="Cancellation requested")).rowcount
+        if not running:
+            raise HTTPException(status_code=409, detail="Job cannot be cancelled")
     db.commit()
     db.refresh(job)
     return job
@@ -62,5 +71,11 @@ def retry_job(job_id: str, db: Session = Depends(get_db)) -> Job:
     if not job:raise HTTPException(404,"Job not found")
     if job.status not in {JobStatus.FAILED,JobStatus.CANCELLED}:raise HTTPException(409,"Only failed or cancelled jobs can be retried")
     if job.attempts>=job.max_attempts:raise HTTPException(409,"Maximum retry attempts reached")
+    session = research_session_for_job(db, job)
+    if session:
+        if session.status in {"queued", "researching"}:
+            raise HTTPException(409, "This research session already has an active job")
+        session.status = "queued"
+        session.error = ""
     job.status=JobStatus.QUEUED;job.cancel_requested=False;job.worker_id=None;job.heartbeat_at=None;job.progress=0;job.message="Queued for retry";db.commit();db.refresh(job);return job
 

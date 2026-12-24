@@ -1,4 +1,5 @@
-import shutil,subprocess
+import json,shutil
+from uuid import uuid4
 from pathlib import Path
 from fastapi import APIRouter,Depends,HTTPException
 from pydantic import BaseModel,Field
@@ -28,7 +29,7 @@ def generate_subtitles(payload:SubtitleRequest,db:Session=Depends(get_db)):
     for i,line in enumerate(lines):
         timing=f"{timestamp(i*duration,srt)} --> {timestamp((i+1)*duration,srt)}"
         blocks.append(f"{i+1}\n{timing}\n{line}" if srt else f"{timing}\n{line}")
-    relative=f"subtitles/{scene.id}.{payload.format}";root=(settings.projects_root.resolve()/scene.project_id).resolve();output=(root/relative).resolve()
+    relative=f"subtitles/{scene.id}-{uuid4().hex}.{payload.format}";root=(settings.projects_root.resolve()/scene.project_id).resolve();output=(root/relative).resolve()
     if root not in output.parents:raise HTTPException(400,"Unsafe output path")
     output.parent.mkdir(parents=True,exist_ok=True);output.write_text("\n\n".join(blocks)+"\n",encoding="utf-8")
-    asset=Asset(project_id=scene.project_id,asset_type="subtitle",relative_path=relative,provider="storyforge",provenance='{"timing":"estimated-from-scene-duration"}',approved=False);db.add(asset);db.commit();db.refresh(asset);return {"asset_id":asset.id,"relative_path":relative,"cue_count":len(lines),"timing":"estimated"}
+    asset=Asset(project_id=scene.project_id,asset_type="subtitle",relative_path=relative,provider="storyforge",provenance=json.dumps({"scene_id":scene.id,"timing":"estimated-from-scene-duration"}),approved=False);db.add(asset);db.commit();db.refresh(asset);return {"asset_id":asset.id,"relative_path":relative,"cue_count":len(lines),"timing":"estimated"}

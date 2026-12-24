@@ -35,7 +35,13 @@ def get_story(story_id: str, db: Session = Depends(get_db)): return require_stor
 @router.patch("/stories/{story_id}", response_model=StoryRead)
 def update_story(story_id: str, payload: StoryUpdate, db: Session = Depends(get_db)):
     story=require_story(db, story_id)
-    for key,value in payload.model_dump(exclude_unset=True).items(): setattr(story,key,value)
+    changes = payload.model_dump(exclude_unset=True)
+    if any(key in changes and changes[key] != getattr(story, key)
+           for key in ("title", "premise", "outline", "content")):
+        changes["approved"] = False
+        db.add(AuditEvent(action="story.script_changed", entity_type="story", entity_id=story.id))
+    for key, value in changes.items():
+        setattr(story, key, value)
     db.add(AuditEvent(action="story.updated", entity_type="story", entity_id=story.id, detail=story.title)); db.commit(); db.refresh(story); return story
 
 @router.get("/stories/{story_id}/chapters", response_model=list[ChapterRead])

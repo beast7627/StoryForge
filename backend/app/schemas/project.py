@@ -3,6 +3,7 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.database.models import ProjectStatus
+from app.schemas.patch import NonNullPatch
 
 
 class ProjectCreate(BaseModel):
@@ -27,7 +28,7 @@ class ProjectCreate(BaseModel):
     production_mode: str = Field(default="manual", pattern="^(manual|semi-automatic|autonomous)$")
 
 
-class ProjectUpdate(BaseModel):
+class ProjectUpdate(NonNullPatch):
     name: str | None = Field(default=None, min_length=1, max_length=160)
     description: str | None = Field(default=None, max_length=5000)
     status: ProjectStatus | None = None

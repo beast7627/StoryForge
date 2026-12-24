@@ -1,13 +1,20 @@
 from fastapi import APIRouter,Depends,HTTPException,Response
-from sqlalchemy import select,update
+from sqlalchemy import delete,select,update
 from sqlalchemy.orm import Session
 from app.database.connection import get_db
-from app.database.models import Asset,Project,Scene,Shot
+from app.database.models import Asset,Chapter,Project,Scene,Shot,Story,TimelineItem
+from app.production.metadata import parse_provenance, validate_provenance
 from app.schemas.production import SceneCreate,SceneRead,SceneUpdate,ShotCreate,ShotRead,ShotUpdate
-from pydantic import BaseModel,Field
+from pydantic import BaseModel,Field,field_validator
 router=APIRouter(tags=["production planning"])
 class AssetInput(BaseModel):
     asset_type:str=Field(pattern="^(image|video|audio|subtitle|render|reference)$");relative_path:str=Field(min_length=1,max_length=500);provider:str=Field(default="user",max_length=100);provenance:str="{}"
+
+    @field_validator("provenance")
+    @classmethod
+    def check_provenance(cls, value):
+        validate_provenance(value)
+        return value
 
 def scene_or_404(db:Session,id:str):
     item=db.get(Scene,id)
@@ -27,17 +34,35 @@ def scenes(project_id:str,db:Session=Depends(get_db)):
 @router.post("/projects/{project_id}/scenes",response_model=SceneRead,status_code=201)
 def create_scene(project_id:str,payload:SceneCreate,db:Session=Depends(get_db)):
     if not db.get(Project,project_id):raise HTTPException(404,"Project not found")
+    if payload.chapter_id is not None and not db.scalar(select(Chapter.id).join(Story).where(
+        Chapter.id == payload.chapter_id, Story.project_id == project_id,
+    )):
+        raise HTTPException(404, "Chapter not found in this project")
     item=Scene(project_id=project_id,**payload.model_dump());db.add(item);db.commit();db.refresh(item);return item
 @router.patch("/scenes/{scene_id}",response_model=SceneRead)
 def update_scene(scene_id:str,payload:SceneUpdate,db:Session=Depends(get_db)):
-    item=scene_or_404(db,scene_id);changed=set(payload.model_dump(exclude_unset=True))
+    item=scene_or_404(db,scene_id);changed={key for key,value in payload.model_dump(exclude_unset=True).items() if getattr(item,key)!=value}
     for k,v in payload.model_dump(exclude_unset=True).items():setattr(item,k,v)
     if changed-{"approved","status","position"}:
         item.version+=1;item.approved=False;stale_shot_assets(db,[x.id for x in item.shots])
+    if changed & {"narration", "dialogue", "estimated_duration_seconds"}:
+        media = db.scalars(select(Asset).where(Asset.project_id == item.project_id,
+                                             Asset.asset_type.in_(["audio", "subtitle"])))
+        for asset in media:
+            scene_ref = parse_provenance(asset.provenance).get("scene_id")
+            if scene_ref == item.id or (asset.asset_type == "subtitle" and not scene_ref
+                                        and asset.relative_path.rsplit("/", 1)[-1].rsplit(".", 1)[0] == item.id):
+                asset.stale = True
+                asset.approved = False
     db.commit();db.refresh(item);return item
 @router.delete("/scenes/{scene_id}",status_code=204)
 def delete_scene(scene_id:str,db:Session=Depends(get_db)):
-    item=scene_or_404(db,scene_id);db.delete(item);db.commit();return Response(status_code=204)
+    item = scene_or_404(db, scene_id)
+    asset_ids = select(Asset.id).join(Shot, Asset.shot_id == Shot.id).where(Shot.scene_id == scene_id)
+    db.execute(delete(TimelineItem).where(TimelineItem.asset_id.in_(asset_ids)))
+    db.delete(item)
+    db.commit()
+    return Response(status_code=204)
 @router.post("/scenes/{scene_id}/shots",response_model=ShotRead,status_code=201)
 def create_shot(scene_id:str,payload:ShotCreate,db:Session=Depends(get_db)):
     scene_or_404(db,scene_id);item=Shot(scene_id=scene_id,**payload.model_dump());db.add(item);db.commit();db.refresh(item);return item
@@ -46,7 +71,7 @@ def shots(scene_id:str,db:Session=Depends(get_db)):
     scene_or_404(db,scene_id);return list(db.scalars(select(Shot).where(Shot.scene_id==scene_id).order_by(Shot.position)))
 @router.patch("/shots/{shot_id}",response_model=ShotRead)
 def update_shot(shot_id:str,payload:ShotUpdate,db:Session=Depends(get_db)):
-    item=shot_or_404(db,shot_id);changed=set(payload.model_dump(exclude_unset=True))
+    item=shot_or_404(db,shot_id);changed={key for key,value in payload.model_dump(exclude_unset=True).items() if getattr(item,key)!=value}
     for k,v in payload.model_dump(exclude_unset=True).items():setattr(item,k,v)
     if changed-{"approved","position"}:item.version+=1;item.approved=False;stale_shot_assets(db,[item.id])
     db.commit();db.refresh(item);return item

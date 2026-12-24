@@ -1,5 +1,6 @@
 from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field
+from app.schemas.patch import NonNullPatch
 
 class StoryCreate(BaseModel):
     title: str = Field(min_length=1, max_length=200)
@@ -7,7 +8,7 @@ class StoryCreate(BaseModel):
     outline: str = Field(default="", max_length=100000)
     content: str = Field(default="", max_length=1000000)
 
-class StoryUpdate(BaseModel):
+class StoryUpdate(NonNullPatch):
     title: str | None = Field(default=None, min_length=1, max_length=200)
     premise: str | None = Field(default=None, max_length=20000)
     outline: str | None = Field(default=None, max_length=100000)
