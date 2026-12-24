@@ -1,5 +1,11 @@
 # StoryForge
 
+### Playable drafts and scene previews
+
+In a project's Story workspace, save and approve the script, then select **Build playable draft**. Keep the backend worker running (`python -m app.jobs.worker` from `backend`). Drafts use the existing scene plan when available, or ask the configured Ollama model to create one. In **Scenes**, select a scene and choose **Regenerate & preview scene** to render just that scene. The full draft stays available as a separate render.
+
+These are silent MP4 previews. FFmpeg must be on PATH, with H.264 encoding, the `drawtext` filter, and an available font for placeholder cards. The draft uses approved shot images or clips where available. To generate missing images for drafts and fresh images for regenerated scenes, set `STORYFORGE_DRAFT_IMAGE_WORKFLOW` in `backend/.env` to a ComfyUI API-format workflow JSON file. Put `{{prompt}}` in the positive text input and optionally `{{negative_prompt}}` in the negative text input. Include a Save Image output and keep ComfyUI running.
+
 StoryForge is a local-first AI storytelling and video-production studio built with FastAPI, Next.js, SQLite, and a durable background worker. It supports standard creative projects and research-driven projects that turn grounded web/video research into reusable production plans.
 
 ## Current capabilities

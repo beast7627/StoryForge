@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     ollama_url: str = "http://127.0.0.1:11434"
     ollama_model: str = ""
     comfyui_url: str = "http://127.0.0.1:8188"
+    draft_image_workflow: Path | None = None
     piper_model: str = ""
     gemini_api_key: str = ""
     gemini_research_model: str = "gemini-3.5-flash-lite"

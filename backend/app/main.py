@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import assets, audio_mixing, audio_subtitles, backups, characters, dashboard, images, improvement, jobs, memory, models, orchestration, planning, production, projects, rendering, research, stories, system, timelines, videos, voices
+from app.api import assets, audio_mixing, audio_subtitles, backups, characters, dashboard, drafts, images, improvement, jobs, memory, models, orchestration, planning, production, projects, rendering, research, stories, system, timelines, videos, voices
 from app.core.logging import configure_logging
 from app.database.migrations import upgrade_database
 from app.database.connection import SessionLocal
@@ -38,6 +38,7 @@ app.include_router(memory.router, prefix="/api/v1")
 app.include_router(models.router, prefix="/api/v1")
 app.include_router(improvement.router, prefix="/api/v1")
 app.include_router(production.router, prefix="/api/v1")
+app.include_router(drafts.router, prefix="/api/v1")
 app.include_router(images.router, prefix="/api/v1")
 app.include_router(audio_subtitles.router, prefix="/api/v1")
 app.include_router(rendering.router, prefix="/api/v1")

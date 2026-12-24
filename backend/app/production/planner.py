@@ -20,12 +20,30 @@ def parse_plan(text:str)->ProductionPlan:
     try:return ProductionPlan.model_validate_json(cleaned)
     except (ValidationError,ValueError) as exc:raise ValueError(f"Invalid production plan: {exc}") from exc
 
-def planning_prompt(story:Story,target_minutes:int)->str:
-    return f"""Convert this approved story into a cinematic production plan for approximately {target_minutes} minutes.
+def planning_prompt(story:Story,target_minutes:int, *, target_seconds:int | None = None)->str:
+    duration = f"{target_seconds} seconds" if target_seconds is not None else f"{target_minutes} minutes"
+    return f"""Convert this approved story into a cinematic production plan for approximately {duration}.
 Return ONLY valid JSON matching this structure:
 {{"chapters":[{{"title":"...","summary":"...","scenes":[{{"title":"...","description":"...","location":"...","time_of_day":"...","mood":"...","action":"...","dialogue":"...","narration":"...","estimated_duration_seconds":30,"shots":[{{"description":"...","visual_prompt":"...","camera":"...","duration_seconds":5}}]}}]}}]}}
 Use as many scenes and shots as narratively appropriate. Every scene needs at least one shot. Preserve story continuity.
 Title: {story.title}\nPremise: {story.premise}\nOutline: {story.outline}\nStory:\n{story.content}"""
+
+def save_plan(db, story, plan):
+    scene_position = 1
+    for chapter_position, chapter_data in enumerate(plan.chapters, 1):
+        chapter = Chapter(story_id=story.id, position=chapter_position, title=chapter_data.title, summary=chapter_data.summary)
+        db.add(chapter)
+        db.flush()
+        for scene_data in chapter_data.scenes:
+            fields = scene_data.model_dump(exclude={"shots"})
+            scene = Scene(project_id=story.project_id, chapter_id=chapter.id, position=scene_position, **fields)
+            db.add(scene)
+            db.flush()
+            scene_position += 1
+            for position, shot in enumerate(scene_data.shots, 1):
+                db.add(Shot(scene_id=scene.id, position=position, **shot.model_dump()))
+    return scene_position - 1
+
 
 async def execute_breakdown_job(job_id:str,project_id:str,story_id:str)->None:
     db=SessionLocal()
@@ -37,13 +55,8 @@ async def execute_breakdown_job(job_id:str,project_id:str,story_id:str)->None:
         project=story.project;provider=OllamaProvider();text=await provider.generate(planning_prompt(story,project.target_duration_minutes));plan=parse_plan(text)
         if job.cancel_requested:job.status=JobStatus.CANCELLED;db.commit();return
         if db.scalar(select(Scene.id).where(Scene.project_id==project_id).limit(1)):raise RuntimeError("Project already has scenes; remove or version the existing plan first")
-        scene_position=1
-        for chapter_position,chapter_data in enumerate(plan.chapters,1):
-            chapter=Chapter(story_id=story.id,position=chapter_position,title=chapter_data.title,summary=chapter_data.summary);db.add(chapter);db.flush()
-            for scene_data in chapter_data.scenes:
-                fields=scene_data.model_dump(exclude={"shots"});scene=Scene(project_id=project_id,chapter_id=chapter.id,position=scene_position,**fields);db.add(scene);db.flush();scene_position+=1
-                for shot_position,shot_data in enumerate(scene_data.shots,1):db.add(Shot(scene_id=scene.id,position=shot_position,**shot_data.model_dump()))
-        job.status=JobStatus.COMPLETED;job.progress=100;job.message=f"Created {scene_position-1} validated scenes";db.commit()
+        count = save_plan(db, story, plan)
+        job.status=JobStatus.COMPLETED;job.progress=100;job.message=f"Created {count} validated scenes";db.commit()
     except BaseException as exc:
         db.rollback();job=db.get(Job,job_id)
         if job:job.status=JobStatus.CANCELLED if job.cancel_requested else JobStatus.FAILED;job.message=("Cancelled by user" if job.cancel_requested else str(exc))[:2000];db.commit()
