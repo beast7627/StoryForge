@@ -163,8 +163,7 @@ def get_research(session_id: str, db: Session = Depends(get_db)):
     return serialize(require_session(db, session_id))
 
 
-async def request_research_report(session: ResearchSession) -> dict[str, Any]:
-    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.gemini_research_model}:generateContent"
+async def request_research_report(session: ResearchSession, should_cancel=None) -> dict[str, Any]:
     payload = {
         "contents": [{"role": "user", "parts": research_parts(session)}],
         "tools": [{"google_search": {}}],
@@ -174,10 +173,29 @@ async def request_research_report(session: ResearchSession) -> dict[str, Any]:
             "temperature": 0.2,
         },
     }
-    async with httpx.AsyncClient(timeout=180) as client:
-        response = await client.post(endpoint, params={"key": settings.gemini_api_key}, json=payload)
     try:
-        response.raise_for_status()
+        primary = settings.gemini_research_model.strip()
+        fallback = settings.gemini_research_fallback_model.strip()
+        models = list(dict.fromkeys(model for model in (primary, fallback) if model))
+        if not models:
+            raise RuntimeError("No Gemini research model is configured.")
+        async with httpx.AsyncClient(timeout=180) as client:
+            for index, model in enumerate(models):
+                if should_cancel and should_cancel():
+                    raise RuntimeError("Research cancelled")
+                endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+                try:
+                    response = await client.post(endpoint, headers={"x-goog-api-key": settings.gemini_api_key}, json=payload)
+                    response.raise_for_status()
+                except (httpx.ConnectError, httpx.ConnectTimeout):
+                    if index + 1 == len(models):
+                        raise
+                except httpx.HTTPStatusError as exc:
+                    status_code = exc.response.status_code
+                    if index + 1 == len(models) or (status_code not in {404, 429} and not 500 <= status_code <= 599):
+                        raise
+                else:
+                    break
         body = response.json()
         text = body["candidates"][0]["content"]["parts"][0]["text"]
         report = parse_json(text)
@@ -191,6 +209,7 @@ async def request_research_report(session: ResearchSession) -> dict[str, Any]:
         raise RuntimeError(f"Gemini research failed: {detail}") from exc
     report["usage"] = body.get("usageMetadata", {})
     report["grounding_metadata"] = body.get("candidates", [{}])[0].get("groundingMetadata", {})
+    report["model_used"] = model
     return report
 
 
@@ -199,15 +218,20 @@ async def execute_research_job(job_id: str, session_id: str) -> None:
         job=db.get(Job,job_id);session=db.get(ResearchSession,session_id)
         if not job or not session:raise RuntimeError("Research job or session no longer exists")
         previous_report=session.report;had_report=bool(json.loads(previous_report or "{}"))
-        session.status="researching";session.error="";session.model=settings.gemini_research_model;job.progress=10;job.message="Gemini is analyzing sources and searching the web";db.commit()
+        session.status="researching";session.error="";job.progress=10;job.message="Gemini is analyzing sources and searching the web";db.commit()
         try:
             if job.cancel_requested:raise RuntimeError("Research cancelled before execution")
-            report=await request_research_report(session)
+
+            def should_cancel():
+                db.refresh(job, ["cancel_requested"])
+                return job.cancel_requested
+
+            report=await request_research_report(session, should_cancel)
             db.refresh(job)
             if job.cancel_requested:
                 job.status=JobStatus.CANCELLED;job.message="Research cancelled";session.status="complete" if had_report else "draft";session.report=previous_report
             else:
-                session.report=json.dumps(report);session.status="complete";job.status=JobStatus.COMPLETED;job.progress=100;job.message="Research completed"
+                session.report=json.dumps(report);session.status="complete";session.model=report["model_used"];job.status=JobStatus.COMPLETED;job.progress=100;job.message="Research completed"
                 db.add(AuditEvent(action="research.completed",entity_type="research_session",entity_id=session.id,detail=session.topic))
             db.commit()
         except Exception as exc:
@@ -230,7 +254,7 @@ def run_research(session_id: str, db: Session = Depends(get_db)):
     if not settings.gemini_api_key:
         raise HTTPException(503, "Gemini research is not configured. Set STORYFORGE_GEMINI_API_KEY in backend/.env and restart the API.")
     job=Job(job_type="research.generate",message="Research queued for worker",payload=json.dumps({"session_id":session.id}),max_attempts=2)
-    session.status="queued";session.error="";session.model=settings.gemini_research_model;db.add(job);db.commit();db.refresh(session);return serialize(session)
+    session.status="queued";session.error="";db.add(job);db.commit();db.refresh(session);return serialize(session)
 
 
 @router.post("/{session_id}/projects", response_model=list[ProjectRead], status_code=201)

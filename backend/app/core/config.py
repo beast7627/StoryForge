@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     piper_model: str = ""
     gemini_api_key: str = ""
     gemini_research_model: str = "gemini-3.5-flash-lite"
+    gemini_research_fallback_model: str = "gemini-3.1-flash-lite"
     gemini_research_max_output_tokens: int = 8000
     gemini_max_video_references: int = 2
 
