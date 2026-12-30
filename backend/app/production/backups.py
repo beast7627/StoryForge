@@ -29,12 +29,18 @@ def project_root(project_id):
     return path
 
 
-def archive_path(filename):
+def backup_root():
     parent = settings.projects_root.resolve()
     root = parent / "_backups"
+    if root.is_symlink() or root.resolve() != root:
+        raise HTTPException(409, "Invalid backup storage path.")
+    return root
+
+
+def archive_path(filename):
+    root = backup_root()
     path = root / filename
-    if (root.is_symlink() or root.resolve() != root or path.parent != root
-            or path.suffix != ".zip" or path.is_symlink() or path.resolve().parent != root):
+    if path.parent != root or path.suffix != ".zip" or path.is_symlink() or path.resolve().parent != root:
         raise HTTPException(409, "Invalid backup storage path.")
     return path
 
@@ -78,19 +84,22 @@ def project_data(db, project):
 
 
 def build_backup(db, project, reason="manual", label=None, *, item_id=None):
+    return write_backup(db, project.id, project.name, project_data(db, project), reason, label, item_id=item_id)
+
+
+def write_backup(db, project_id, project_name, records, reason, label=None, *, item_id=None):
     now = m.utcnow()
     key = str(uuid.uuid4())
-    target = archive_path(f"{project.id}-{now:%Y%m%d-%H%M%S}-{key}.zip")
+    target = archive_path(f"{project_id}-{now:%Y%m%d-%H%M%S}-{key}.zip")
     target.parent.mkdir(parents=True, exist_ok=True)
-    source = project_root(project.id)
-    records = project_data(db, project)
+    source = project_root(project_id)
     manifest = {
-        "schema_version": 2, "project_id": project.id, "name": project.name,
+        "schema_version": 2, "project_id": project_id, "name": project_name,
         "created_at": now.isoformat(), "review_at": (now + RETENTION).isoformat(),
         "reason": reason, "item_label": label, "item_id": item_id,
         "assets": [{"id": a["id"], "type": a["asset_type"], "path": a["relative_path"],
                     "provider": a["provider"], "provenance": parse_provenance(a["provenance"])}
-                   for a in records["assets"]],
+                   for a in records.get("assets", [])],
         "records": records,
     }
     with tempfile.TemporaryDirectory(dir=target.parent) as folder:
@@ -103,7 +112,7 @@ def build_backup(db, project, reason="manual", label=None, *, item_id=None):
                     archive.write(path, relative)
             archive.writestr(MANIFEST, json.dumps(manifest, default=str, ensure_ascii=False))
         partial.replace(target)
-    item = m.ProjectBackup(id=key, project_id=project.id, project_name=project.name,
+    item = m.ProjectBackup(id=key, project_id=project_id, project_name=project_name,
                            filename=target.name, reason=reason, item_label=label,
                            size_bytes=target.stat().st_size, created_at=now, review_at=now + RETENTION)
     db.add(item)
@@ -123,16 +132,22 @@ def retain_before_delete(db, project, reason, label, *, move_files=None, move_pr
     except OSError as exc:
         log.exception("Could not back up project %s before deleting", project.id)
         raise HTTPException(507, "Could not save the backup. The project data was not deleted.") from exc
-    target = archive_path(item.filename)
     source = project_root(project.id)
+    if move_project:
+        paths = [source] if source.exists() else []
+    else:
+        paths = [path for path in (move_files or ()) if path.is_file() and source in path.parents]
+    with remove_backed_up_paths(db, item, paths):
+        yield
+
+
+@contextmanager
+def remove_backed_up_paths(db, item, paths):
+    target = archive_path(item.filename)
     parking = target.parent / f".delete-staging-{item.id}"
     moved = []
     try:
         db.flush()
-        if move_project:
-            paths = [source] if source.exists() else []
-        else:
-            paths = [path for path in (move_files or ()) if path.is_file() and source in path.parents]
         for index, path in enumerate(paths):
             parking.mkdir(exist_ok=True)
             parked = parking / str(index)
@@ -161,3 +176,63 @@ def is_scene_media(asset_type, relative_path, provenance, scene_id):
         parse_provenance(provenance).get("scene_id") == scene_id
         or (asset_type == "subtitle" and Path(relative_path).stem == scene_id)
     )
+
+
+def legacy_project_archives(directory, project_id, catalog_names):
+    for path in directory.glob(f"{project_id}-*.zip"):
+        if path.name in catalog_names or path.is_symlink():
+            continue
+        path = archive_path(path.name)
+        try:
+            with zipfile.ZipFile(path) as archive:
+                manifest = json.loads(archive.read(MANIFEST))
+        except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+            continue
+        if isinstance(manifest, dict) and manifest.get("project_id") == project_id:
+            yield path
+
+
+def purge_orphan_storage(db, project_id, source):
+    """Explicitly discard an orphan and its backups. Staging exists only to roll back a failed move."""
+    parent = source.parent
+    backup_dir = backup_root()
+    parking = parent / f".orphan-purge-{uuid.uuid4().hex}"
+    moved = []
+    staged = False
+    try:
+        db.add(m.AuditEvent(action="project.orphan_storage_purged", entity_type="project", entity_id=project_id))
+        db.flush()
+        if db.get(m.Project, project_id):
+            raise HTTPException(409, "A live project now owns this folder.")
+        catalog = db.scalars(select(m.ProjectBackup).where(m.ProjectBackup.project_id == project_id)).all()
+        if any(not item.filename.startswith(f"{project_id}-") for item in catalog):
+            raise HTTPException(409, "A catalog entry has an unexpected filename. Nothing was removed.")
+        catalog_names = set(db.scalars(select(m.ProjectBackup.filename)))
+        paths = {archive_path(item.filename) for item in catalog}
+        paths.update(legacy_project_archives(backup_dir, project_id, catalog_names))
+        parking.mkdir()
+        staged = True
+        for index, path in enumerate([source, *sorted(path for path in paths if path.is_file())]):
+            destination = parking / str(index)
+            path.rename(destination)
+            moved.append((path, destination))
+        for item in catalog:
+            db.delete(item)
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        for original, destination in reversed(moved):
+            destination.rename(original)
+        if staged:
+            parking.rmdir()
+        if isinstance(exc, OSError):
+            raise HTTPException(409, "The folder or a backup is in use. Close any files from it and try again.") from exc
+        raise
+    try:
+        if parking.is_symlink() or parking.resolve().parent != parent:
+            raise OSError("Unsafe deletion staging path")
+        shutil.rmtree(parking)
+    except OSError:
+        log.exception("Could not fully purge orphan storage %s", project_id)
+        return {"backups_removed": len(paths), "cleanup_pending": True}
+    return {"backups_removed": len(paths), "cleanup_pending": False}

@@ -59,7 +59,7 @@ def list_backups(project_id: str | None = None, db: Session = Depends(get_db)):
         Scene, Scene.id == AuditEvent.entity_id,
     ).where(AuditEvent.action == "scene.restored", AuditEvent.detail.in_({item.id for item in items}))))
     return [{**backup_view(item), "restore_scope": (
-        "project" if item.project_id not in live_projects else
+        "project" if item.project_id not in live_projects and item.reason != "orphan storage removed" else
         "scene" if item.reason == "scene deleted" and item.id not in restored_scenes else None
     )} for item in items]
 
