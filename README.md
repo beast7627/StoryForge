@@ -1,5 +1,45 @@
 # StoryForge
 
+### Train and evaluate a prompt LoRA
+
+Install the optional training dependencies in the backend worker's virtual environment
+with `python -m pip install -r requirements-lora.txt` from `backend`. For GPU training,
+use the PyTorch build for the training machine. Put Ollama on PATH and configure
+`STORYFORGE_OLLAMA_MODEL` and `STORYFORGE_LORA_CHECKPOINT` in `backend/.env`.
+The checkpoint must be a local instruction-tuned Safetensors directory with a tokenizer
+and chat template that matches the Ollama base model's weights. StoryForge checks
+availability, and you confirm the match before starting. The architecture must support
+Ollama Safetensors import. Restart the API and worker after changing settings.
+
+In **Trainer**, approve corrected prompt examples from at least three distinct topics
+for a profile. Train the adapter, then run **Compare with base model**. Entire topics
+are held out, and the comparison shows each output next to the approved reference.
+Word overlap measures similarity, so review the outputs for quality yourself. After
+review, you can explicitly try the candidate on a new prompt. This does not change
+the model used for regular projects.
+
+The run writes its dataset, adapter, merged weights, logs and evaluation files under
+`models/adapters` by default. Plan for disk space for both the base checkpoint and
+merged model plus Ollama's imported copy. The worker may be occupied while training.
+
+### Train and compare a scene planner
+
+1. In a project, approve the script and create or generate its scenes and shots.
+2. In **Scene Manager → Approve scene plan for training**, load the current plan,
+   correct the JSON, and approve the snapshot. Corrections in this form are stored
+   as training examples and do not edit the production scene list.
+3. Collect examples from at least three independent projects with distinct scripts.
+   In **Trainer → Scene planner LoRA**, train and import a candidate using the same
+   local checkpoint setup described above. Prompt-refinement examples are separate.
+4. Run **Compare with base model**. StoryForge holds out whole project/script groups,
+   runs both models on identical planner inputs, and reports JSON schema validity,
+   scene and shot counts, and shot-runtime error. Open the script, approved plan,
+   and both outputs to review story coverage and editing effort.
+5. In the reviewed comparison, confirm you reviewed the results and choose
+   **Use candidate for scene planning**. This applies to new scene generation in
+   both production planning and draft builds. Existing scene plans remain usable.
+   Choose **Switch back to base model** in the same Trainer panel to undo it.
+
 ### Playable drafts and scene previews
 
 In a project's Story workspace, save and approve the script, then select **Build playable draft**. Keep the backend worker running (`python -m app.jobs.worker` from `backend`). Drafts use the existing scene plan when available, or ask the configured Ollama model to create one. In **Scenes**, select a scene and choose **Regenerate & preview scene** to render just that scene. The full draft stays available as a separate render.

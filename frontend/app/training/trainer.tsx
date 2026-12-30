@@ -3,6 +3,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import { api } from "../../lib/api";
 import type { VideoProfile } from "../../lib/trainer";
+import { LoRATraining } from "./lora";
 
 type Result = { version_id: string; output: string; valid_json: boolean; shot_seconds: number | null; duration_error_seconds: number | null };
 
@@ -156,5 +157,7 @@ export function Trainer() {
       })}>Make previewed version active</button>
     </section>}
     <p role="status">{busy ? "Working…" : message}</p>
+    <LoRATraining key={profile?.id ?? "new"} profile={profile} />
+    <LoRATraining task="scene_plan" />
   </>;
 }

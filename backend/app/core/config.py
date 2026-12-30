@@ -13,6 +13,8 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     ollama_url: str = "http://127.0.0.1:11434"
     ollama_model: str = ""
+    lora_checkpoint: str = ""
+    lora_artifacts_root: Path = Path("../models/adapters")
     comfyui_url: str = "http://127.0.0.1:8188"
     draft_image_workflow: Path | None = None
     piper_model: str = ""

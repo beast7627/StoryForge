@@ -8,7 +8,7 @@ from app.core.logging import configure_logging
 from app.database.migrations import upgrade_database
 from app.database.connection import SessionLocal
 from app.jobs.manager import recover_interrupted_jobs
-from app.api import trainer
+from app.api import lora, scene_training, trainer
 
 
 @asynccontextmanager
@@ -31,6 +31,8 @@ app.add_middleware(
 )
 app.include_router(system.router, prefix="/api/v1")
 app.include_router(trainer.router, prefix="/api/v1")
+app.include_router(lora.router, prefix="/api/v1")
+app.include_router(scene_training.router, prefix="/api/v1")
 app.include_router(dashboard.router, prefix="/api/v1")
 app.include_router(projects.router, prefix="/api/v1")
 app.include_router(jobs.router, prefix="/api/v1")

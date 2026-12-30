@@ -326,3 +326,25 @@ class PromptTrainingExample(Base):
     generated: Mapped[str] = mapped_column(Text)
     approved: Mapped[str] = mapped_column(Text)
 
+
+class ScenePlanTrainingExample(Base):
+    __tablename__ = "scene_plan_training_examples"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    story_id: Mapped[str] = mapped_column(ForeignKey("stories.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    script_digest: Mapped[str] = mapped_column(String(64), index=True)
+    target_seconds: Mapped[int] = mapped_column(Integer)
+    prompt: Mapped[str] = mapped_column(Text)
+    original_plan: Mapped[str] = mapped_column(Text)
+    approved_plan: Mapped[str] = mapped_column(Text)
+    snapshot_key: Mapped[str] = mapped_column(String(64), unique=True)
+
+
+class ScenePlannerSelection(Base):
+    __tablename__ = "scene_planner_selection"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    training_job_id: Mapped[str | None] = mapped_column(ForeignKey("jobs.id"), nullable=True)
+    comparison_job_id: Mapped[str | None] = mapped_column(ForeignKey("jobs.id"), nullable=True)
+    model: Mapped[str | None] = mapped_column(String(255), nullable=True)
+

@@ -14,6 +14,7 @@ from app.database.connection import get_db
 from app.database.models import PromptTrainingExample, VideoProfile, VideoProfileVersion
 from app.inference.providers.ollama import OllamaProvider
 from app.production.planner import parse_plan, planning_prompt
+from app.production.lora import training_record
 
 router = APIRouter(prefix="/trainer", tags=["creator trainer"])
 Guidelines = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=12000)]
@@ -143,9 +144,7 @@ def approve_example(version_id: str, payload: Example, db: Session = Depends(get
 @router.get("/examples.jsonl")
 def export_examples(db: Session = Depends(get_db)):
     rows = db.scalars(select(PromptTrainingExample).order_by(PromptTrainingExample.id))
-    lines = [json.dumps({"prompt": "Improve this production prompt for the brief.\nBrief: " + row.context
-                         + "\nInitial prompt:\n" + row.generated,
-                         "completion": row.approved, "version_id": row.version_id}, ensure_ascii=False) for row in rows]
+    lines = [json.dumps({**training_record(row), "version_id": row.version_id}, ensure_ascii=False) for row in rows]
     return Response("".join(line + "\n" for line in lines), media_type="application/x-ndjson",
                     headers={"Content-Disposition": 'attachment; filename="storyforge-prompt-examples.jsonl"'})
 

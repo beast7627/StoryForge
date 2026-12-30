@@ -15,9 +15,9 @@ from app.core.config import settings
 from app.database.connection import SessionLocal
 from app.database.models import Asset, AuditEvent, Chapter, Job, JobStatus, Scene, Story
 from app.image_generation.providers.comfyui import ComfyUIProvider
-from app.production.planner import parse_plan, planning_prompt, save_plan
+from app.production.planner import parse_plan, save_plan, story_planning_prompt
 from app.production.metadata import parse_provenance
-from app.inference.providers.ollama import OllamaProvider
+from app.production.scene_model import generate_scene_plan
 
 
 def script_revision(story):
@@ -83,10 +83,8 @@ async def scenes_for_draft(db, job, story, cancelled):
 
     job.message = "Planning scenes from the approved script"
     db.commit()
-    brief = story.project.creative_brief
-    prompt = planning_prompt(story, story.project.target_duration_minutes, target_seconds=revision[-1],
-                             production_brief=brief.prompt if brief else "")
-    plan = parse_plan(await OllamaProvider().generate(prompt))
+    prompt = story_planning_prompt(story)
+    plan = parse_plan(await generate_scene_plan(db, prompt))
     db.refresh(story)
     if await cancelled() or not story.approved or script_revision(story) != revision:
         raise RuntimeError("The approved script changed during planning. Build the draft again.")

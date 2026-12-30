@@ -4,7 +4,7 @@ from sqlalchemy import select
 from app.core.config import settings
 from app.database.connection import SessionLocal
 from app.database.models import Chapter,Job,JobStatus,Scene,Shot,Story
-from app.inference.providers.ollama import OllamaProvider
+from app.production.scene_model import generate_scene_plan
 
 class ShotPlan(BaseModel):
     description:str=Field(min_length=1,max_length=5000);visual_prompt:str=Field(min_length=1,max_length=10000);camera:str=Field(default="",max_length=500);duration_seconds:float=Field(gt=0,le=300)
@@ -28,6 +28,19 @@ Return ONLY valid JSON matching this structure:
 Use as many scenes and shots as narratively appropriate. Every scene needs at least one shot. Preserve story continuity.
 Title: {story.title}\nPremise: {story.premise}\nOutline: {story.outline}\nStory:\n{story.content}""" + (
         "\n\nProduction brief (follow the JSON schema above):\n" + production_brief if production_brief else ""
+    )
+
+
+def story_planning_prompt(story: Story) -> str:
+    project = story.project
+    brief = project.creative_brief.prompt if project.creative_brief else ""
+    settings_text = (
+        f"Video format: {project.video_format}; orientation: {project.orientation}; "
+        f"audience: {project.target_audience}; visual style: {project.visual_style}."
+    )
+    return planning_prompt(
+        story, project.target_duration_minutes, target_seconds=project.target_duration_seconds,
+        production_brief="\n".join(part for part in (settings_text, brief) if part),
     )
 
 def save_plan(db, story, plan):
@@ -54,7 +67,7 @@ async def execute_breakdown_job(job_id:str,project_id:str,story_id:str)->None:
         if not job or not story:raise RuntimeError("Job or story no longer exists")
         job.status=JobStatus.RUNNING;job.progress=10;job.message="Generating structured production plan";db.commit()
         if job.cancel_requested:job.status=JobStatus.CANCELLED;db.commit();return
-        project=story.project;provider=OllamaProvider();text=await provider.generate(planning_prompt(story,project.target_duration_minutes, target_seconds=project.target_duration_seconds, production_brief=project.creative_brief.prompt if project.creative_brief else ""));plan=parse_plan(text)
+        text=await generate_scene_plan(db, story_planning_prompt(story));plan=parse_plan(text)
         if job.cancel_requested:job.status=JobStatus.CANCELLED;db.commit();return
         if db.scalar(select(Scene.id).where(Scene.project_id==project_id).limit(1)):raise RuntimeError("Project already has scenes; remove or version the existing plan first")
         count = save_plan(db, story, plan)

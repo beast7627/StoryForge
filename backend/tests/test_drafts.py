@@ -2,6 +2,7 @@ import asyncio
 
 from app.api import drafts as draft_api
 from app.production import drafts
+from app.inference.providers.ollama import OllamaProvider
 
 
 def test_approved_draft_and_isolated_scene_preview(client, monkeypatch, tmp_path):
@@ -61,7 +62,7 @@ def test_approved_draft_and_isolated_scene_preview(client, monkeypatch, tmp_path
         assert "A revised script." in prompt
         return '{"chapters":[{"title":"New chapter","scenes":[{"title":"New scene","description":"New action","estimated_duration_seconds":2,"shots":[{"description":"New shot","visual_prompt":"New image","duration_seconds":2}]}]}]}'
 
-    monkeypatch.setattr(drafts.OllamaProvider, "generate", generate)
+    monkeypatch.setattr(OllamaProvider, "generate", generate)
     rendered.clear()
     job = client.post(f"{story_url}/draft").raise_for_status().json()["job_id"]
     asyncio.run(drafts.execute_draft(job, {"story_id": story["id"]}))

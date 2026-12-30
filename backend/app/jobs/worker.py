@@ -13,6 +13,7 @@ from app.api.voices import run_voice_job
 from app.api.audio_mixing import run_mix_job
 from app.api.research import execute_research_job
 from app.production.drafts import execute_draft
+from app.production.lora import COMPARE_JOB, TRAIN_JOB, execute_lora
 
 log=logging.getLogger("storyforge.worker")
 WORKER_ID=f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
@@ -44,6 +45,7 @@ def dispatch(job_id:str,kind:str,payload:dict):
     elif kind=="audio.mix":run_mix_job(job_id,payload["project_id"],payload["inputs"],payload["output_name"])
     elif kind=="research.generate":asyncio.run(execute_research_job(job_id,payload["session_id"]))
     elif kind in {"draft.build","draft.scene"}:asyncio.run(execute_draft(job_id,payload))
+    elif kind in {TRAIN_JOB, COMPARE_JOB}:execute_lora(job_id,kind,payload)
     else:fail(job_id,f"No registered worker handler for {kind}")
 def main():
     logging.basicConfig(level=logging.INFO);upgrade_database()
