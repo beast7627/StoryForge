@@ -11,6 +11,7 @@ from app.database.connection import get_db
 from app.database.models import Asset, AuditEvent, Chapter, Character, MemoryFact, Project, ProjectStatus, Scene, Shot, Story, Timeline, TimelineItem
 from app.schemas.project import ProjectCreate, ProjectRead, ProjectUpdate
 from app.production.metadata import parse_provenance
+from app.production.backups import require_idle, retain_before_delete
 from app.database.models import ProjectCreativeBrief
 from app.api.trainer import Brief, build_prompt, version_or_404
 
@@ -135,9 +136,9 @@ def duplicate_project(project_id: str, db: Session = Depends(get_db)) -> Project
 @router.delete("/{project_id}", status_code=204)
 def delete_project(project_id: str, db: Session = Depends(get_db)) -> Response:
     project = get_project(project_id, db)
-    # Generated files are intentionally retained for recovery; only the database record is removed.
-    _record(db, "project.deleted", project)
-    db.delete(project)
-    db.commit()
+    require_idle(db, project_id)
+    with retain_before_delete(db, project, "project deleted", project.name, move_project=True):
+        _record(db, "project.deleted", project)
+        db.delete(project)
     return Response(status_code=204)
 

@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from app.database.connection import get_db
 from app.database.models import Character, Project
 from app.schemas.character import CharacterCreate, CharacterRead
+from app.production.backups import retain_before_delete
 router=APIRouter(tags=["characters"])
 
 @router.get("/projects/{project_id}/characters",response_model=list[CharacterRead])
@@ -20,4 +21,6 @@ def create_character(project_id:str,payload:CharacterCreate,db:Session=Depends(g
 def delete_character(character_id:str,db:Session=Depends(get_db)):
     item=db.get(Character,character_id)
     if not item: raise HTTPException(404,"Character not found")
-    db.delete(item);db.commit();return Response(status_code=204)
+    with retain_before_delete(db, item.project, "character deleted", item.name):
+        db.delete(item)
+    return Response(status_code=204)

@@ -2,7 +2,7 @@ import enum
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, Enum, Float, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import BigInteger, Boolean, DateTime, Enum, Float, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.connection import Base
@@ -347,4 +347,18 @@ class ScenePlannerSelection(Base):
     training_job_id: Mapped[str | None] = mapped_column(ForeignKey("jobs.id"), nullable=True)
     comparison_job_id: Mapped[str | None] = mapped_column(ForeignKey("jobs.id"), nullable=True)
     model: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+
+class ProjectBackup(Base):
+    __tablename__ = "project_backups"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    project_id: Mapped[str] = mapped_column(String(36), index=True)
+    project_name: Mapped[str] = mapped_column(String(160))
+    filename: Mapped[str] = mapped_column(String(255), unique=True)
+    reason: Mapped[str] = mapped_column(String(80))
+    item_label: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    review_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    kept_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 

@@ -1,5 +1,23 @@
 # StoryForge
 
+### Backups and deleted project data
+
+Create a manual snapshot from a project's **Manage** page. StoryForge also saves a
+project snapshot before deleting a project, scene, character, or memory fact.
+The ZIP includes project files and a JSON manifest of saved database records.
+It lives in `_backups` under the configured projects directory and is available
+to inspect or download in **Backups**.
+
+After 30 days, StoryForge shows an in-app reminder. Choose **Keep backup** to
+dismiss the reminder and retain the archive, or explicitly confirm **Delete
+permanently**. Backups are never purged automatically. Projects with queued or
+running jobs must finish or cancel those jobs before you delete the project or a scene.
+
+Use **Restore project** to recover a deleted project from a snapshot, or
+**Restore scene** on a scene-deletion backup to recover just that scene in its
+original project. Restore keeps the backup and blocks file conflicts. It adds
+saved scene timeline entries back only when the original timelines still match.
+
 ### Train and evaluate a prompt LoRA
 
 Install the optional training dependencies in the backend worker's virtual environment
