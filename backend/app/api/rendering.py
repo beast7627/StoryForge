@@ -1,7 +1,9 @@
-import json,shutil,uuid,re
+import asyncio,json,shutil,tempfile,uuid,re
 from pathlib import Path
+from typing import Literal
 from fastapi import APIRouter,Depends,HTTPException
 from pydantic import BaseModel,Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.database.connection import SessionLocal,get_db
@@ -9,6 +11,8 @@ from app.database.models import Asset,Job,JobStatus,Project,Timeline
 from app.production.process import run_media_process, versioned_name
 from app.production.revisions import project_revision, timeline_revision
 from app.production.timeline import visual_filters, write_subtitles
+from app.production.automatic_audio import audio_filters, moss_configured, prepare_audio
+from app.api.timelines import auto_build
 
 router=APIRouter(prefix="/rendering",tags=["rendering"])
 
@@ -22,6 +26,11 @@ def concat_entry(path: Path) -> str:
     return "file '" + path.as_posix().replace("'", "'\\''") + "'"
 class RenderRequest(BaseModel):
     project_id:str;inputs:list[str]=Field(min_length=1,max_length=500);output_name:str=Field(default="movie.mp4",pattern=r"^[A-Za-z0-9_.-]+\.mp4$")
+
+
+class TimelineRenderOptions(BaseModel):
+    audio_preset: Literal["manual", "battle", "calm", "narration"] = "manual"
+
 def safe_paths(project_id:str,items:list[str]):
     root=(settings.projects_root.resolve()/project_id).resolve();paths=[]
     for item in items:
@@ -67,8 +76,8 @@ def timeline_tracks(db, timeline, root):
     return tracks
 
 
-def run_timeline_render(job_id:str,timeline_id:str):
-    db=SessionLocal();partial=None;subtitle_file=None
+def run_timeline_render(job_id:str,timeline_id:str,audio_preset="manual"):
+    db=SessionLocal();partial=None;subtitle_file=None;audio_work=None
     try:
         job=db.get(Job,job_id);timeline=db.get(Timeline,timeline_id)
         if not job or not timeline:raise RuntimeError("Timeline render job no longer exists")
@@ -83,8 +92,20 @@ def run_timeline_render(job_id:str,timeline_id:str):
             duration=item.duration_seconds if item.duration_seconds>0 else 5
             if asset.asset_type=="image":args.extend(["-loop","1","-t",str(duration),"-i",str(path)])
             else:args.extend(["-t",str(duration),"-i",str(path)])
-        for _,_,path in audio_items:args.extend(["-i",str(path)])
         filters, duration = visual_filters(visual_items, width, height, timeline.frame_rate)
+        if audio_preset != "manual":
+            job.progress = 5
+            job.message = "Preparing automatic audio"
+            db.commit()
+            audio_work = tempfile.TemporaryDirectory(dir=render_dir, prefix=".audio-")
+        cues, warnings = prepare_audio(
+            db, job, timeline.project, visual_items, audio_items, duration, audio_preset,
+            Path(audio_work.name) if audio_work else render_dir,
+        )
+        for cue in cues:
+            if cue.loop:
+                args.extend(["-stream_loop", "-1"])
+            args.extend(["-i", str(cue.path)])
         has_subtitles = False
         if subtitle_items:
             subtitle_file = render_dir / f".{uuid.uuid4().hex}.srt"
@@ -92,19 +113,30 @@ def run_timeline_render(job_id:str,timeline_id:str):
             if not has_subtitles:
                 raise ValueError("The subtitle cues fall outside the video duration")
             args.extend(["-i", str(subtitle_file)])
-        audio_labels=[]
-        for offset,(item,_,_) in enumerate(audio_items,start=len(visual_items)):
-            audio_duration=item.duration_seconds or duration;delay=max(0,int(item.start_seconds*1000));filters.append(f"[{offset}:a]atrim=duration={audio_duration},asetpts=PTS-STARTPTS,adelay={delay}:all=1[a{offset}]");audio_labels.append(f"[a{offset}]")
-        if audio_labels:filters.append("".join(audio_labels)+f"amix=inputs={len(audio_labels)}:duration=longest:normalize=0[outa]")
+        filters.extend(audio_filters(cues, len(visual_items), duration, audio_preset != "manual"))
         args.extend(["-filter_complex",";".join(filters),"-map","[outv]"])
-        if audio_labels:args.extend(["-map","[outa]","-c:a","aac","-b:a","192k"])
+        if cues:args.extend(["-map","[outa]","-c:a","aac","-b:a","192k"])
         if has_subtitles:
-            args.extend(["-map", f"{len(visual_items) + len(audio_items)}:s:0", "-c:s", "mov_text"])
+            args.extend(["-map", f"{len(visual_items) + len(cues)}:s:0", "-c:s", "mov_text"])
         args.extend(["-t", str(duration), "-c:v","libx264","-preset","medium","-crf","20","-movflags","+faststart",str(partial)])
         job.progress=10;job.message="Rendering normalized timeline";db.commit()
         if not run_media_process(args, db, job, 7200):
             return
-        partial.replace(output);partial=None;asset=Asset(project_id=timeline.project_id,asset_type="render",relative_path=f"renders/{output.name}",provider="ffmpeg",provenance=json.dumps({"timeline_id":timeline.id,"timeline_kind":timeline.kind,"project_revision":revision,"timeline_revision":edit_revision,"visual_items":len(visual_items),"audio_items":len(audio_items),"subtitle_items":len(subtitle_items)}),approved=False);db.add(asset);db.flush();job.status=JobStatus.COMPLETED;job.progress=100;job.message=f"Timeline rendered: {asset.id}";db.commit()
+        partial.replace(output);partial=None;asset=Asset(project_id=timeline.project_id,asset_type="render",relative_path=f"renders/{output.name}",provider="ffmpeg",provenance=json.dumps({
+            "timeline_id":timeline.id,"timeline_kind":timeline.kind,"project_revision":revision,
+            "timeline_revision":edit_revision,"visual_items":len(visual_items),"audio_items":len(cues),
+            "subtitle_items":len(subtitle_items), "audio_preset": audio_preset, "audio_warnings": warnings,
+            "audio_cues": [{"source": cue.source, "start_seconds": cue.start, "kind": cue.kind} for cue in cues],
+        }),approved=False);db.add(asset);db.flush();job.status=JobStatus.COMPLETED;job.progress=100
+        job.message = f"Timeline rendered: {asset.id}" + (" — " + "; ".join(warnings)[:900] if warnings else "")
+        db.commit()
+    except asyncio.CancelledError:
+        db.rollback()
+        job = db.get(Job, job_id)
+        if job:
+            job.status = JobStatus.CANCELLED
+            job.message = "Cancelled by user"
+            db.commit()
     except Exception as exc:
         db.rollback();job=db.get(Job,job_id)
         if job:job.status=JobStatus.FAILED;job.message=str(exc)[:2000];db.commit()
@@ -112,6 +144,8 @@ def run_timeline_render(job_id:str,timeline_id:str):
         if partial and partial.exists():partial.unlink(missing_ok=True)
         if subtitle_file:
             subtitle_file.unlink(missing_ok=True)
+        if audio_work:
+            audio_work.cleanup()
         db.close()
 @router.get("/provider")
 def provider():return {"provider":"ffmpeg","available":bool(shutil.which("ffmpeg")),"path":shutil.which("ffmpeg")}
@@ -123,13 +157,45 @@ def concat(payload:RenderRequest,db:Session=Depends(get_db)):
     except (ValueError,FileNotFoundError) as exc:raise HTTPException(400,str(exc)) from exc
     job=Job(project_id=payload.project_id,job_type="render.concat",message="Queued for worker",payload=json.dumps(payload.model_dump()));db.add(job);db.commit();db.refresh(job);return {"job_id":job.id,"status":job.status,"output_name":versioned_name(payload.output_name, job.id)}
 @router.post("/timelines/{timeline_id}",status_code=202)
-def render_timeline(timeline_id:str,db:Session=Depends(get_db)):
+def render_timeline(timeline_id:str,options:TimelineRenderOptions | None = None,db:Session=Depends(get_db)):
     timeline=db.get(Timeline,timeline_id)
     if not timeline:raise HTTPException(404,"Timeline not found")
+    return queue_timeline_render(db, timeline, options.audio_preset if options else "manual")
+
+
+def queue_timeline_render(db, timeline, preset):
     if not shutil.which("ffmpeg"):raise HTTPException(503,"FFmpeg is unavailable or not on PATH")
     try:
         root = (settings.projects_root.resolve() / timeline.project_id).resolve()
         timeline_tracks(db, timeline, root)
     except RuntimeError as exc:
         raise HTTPException(409, str(exc)) from exc
-    job=Job(project_id=timeline.project_id,job_type="render.timeline",message="Timeline queued for normalized FFmpeg render",payload=json.dumps({"timeline_id":timeline.id}));db.add(job);db.commit();db.refresh(job);return {"job_id":job.id,"status":job.status,"output_name":timeline_name(timeline, job.id)}
+    job=Job(project_id=timeline.project_id,job_type="render.timeline",message="Timeline queued for normalized FFmpeg render",payload=json.dumps({"timeline_id":timeline.id,"audio_preset":preset}));db.add(job);db.commit();db.refresh(job);return {"job_id":job.id,"status":job.status,"output_name":timeline_name(timeline, job.id)}
+
+
+@router.get("/automatic-audio")
+def automatic_audio_status():
+    return {"library_configured": bool(settings.audio_library and Path(settings.audio_library).expanduser().is_dir()),
+            "moss_configured": moss_configured()}
+
+
+@router.post("/projects/{project_id}/automatic-audio", status_code=202)
+def render_project_with_audio(project_id: str, options: TimelineRenderOptions, db: Session = Depends(get_db)):
+    project = db.get(Project, project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+    if options.audio_preset == "manual":
+        raise HTTPException(422, "Choose an automatic audio preset.")
+    if not shutil.which("ffmpeg"):
+        raise HTTPException(503, "FFmpeg is unavailable or not on PATH")
+    timelines = db.scalars(select(Timeline).where(
+        Timeline.project_id == project_id, Timeline.kind == "movie",
+    ).order_by(Timeline.created_at.desc(), Timeline.id.desc()))
+    timeline = next((item for item in timelines if any(entry.track == "video" for entry in item.items)), None)
+    if timeline is None:
+        timeline = Timeline(project_id=project_id, name="Main Movie", kind="movie",
+                            resolution=project.resolution, frame_rate=project.frame_rate)
+        db.add(timeline)
+        db.flush()
+        auto_build(timeline.id, db=db)
+    return queue_timeline_render(db, timeline, options.audio_preset)

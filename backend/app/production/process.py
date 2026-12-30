@@ -13,10 +13,15 @@ def versioned_name(name: str, job_id: str) -> str:
 
 def run_media_process(args, db, job, timeout, *, cwd=None):
     """Run FFmpeg without blocking on an unread output pipe."""
+    return run_job_process([args[0], "-nostdin", "-loglevel", "error", *args[1:]],
+                           db, job, timeout, cwd=cwd, tool="FFmpeg")
+
+
+def run_job_process(args, db, job, timeout, *, cwd=None, tool):
     deadline = time.monotonic() + timeout
     with tempfile.TemporaryFile() as stderr:
         with subprocess.Popen(
-            [args[0], "-nostdin", "-loglevel", "error", *args[1:]],
+            args,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr, cwd=cwd,
         ) as process:
             try:
@@ -29,14 +34,14 @@ def run_media_process(args, db, job, timeout, *, cwd=None):
                         return False
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
-                        raise TimeoutError("FFmpeg timed out")
+                        raise TimeoutError(f"{tool} timed out")
                     try:
                         process.wait(timeout=min(0.5, remaining))
                     except subprocess.TimeoutExpired:
                         continue
                     if process.returncode:
                         stderr.seek(max(0, stderr.tell() - 2000))
-                        raise RuntimeError(stderr.read().decode(errors="replace") or "FFmpeg failed")
+                        raise RuntimeError(stderr.read().decode(errors="replace") or f"{tool} failed")
                     return True
             finally:
                 if process.poll() is None:

@@ -18,6 +18,10 @@ class Settings(BaseSettings):
     comfyui_url: str = "http://127.0.0.1:8188"
     draft_image_workflow: Path | None = None
     piper_model: str = ""
+    audio_library: str = ""
+    moss_python: str = ""
+    moss_checkpoint: str = ""
+    moss_device: str = "cuda"
     gemini_api_key: str = ""
     gemini_research_model: str = "gemini-3.5-flash-lite"
     gemini_research_fallback_model: str = "gemini-3.1-flash-lite"

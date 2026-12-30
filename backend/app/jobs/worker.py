@@ -38,7 +38,7 @@ def fail(job_id:str,message:str):
 def dispatch(job_id:str,kind:str,payload:dict):
     if kind=="image.generate":asyncio.run(run_image_job(job_id,payload["shot_id"],payload["workflow"],payload.get("prompt",""),payload.get("negative_prompt",""),payload.get("revision")))
     elif kind=="render.concat":run_render(job_id,payload["project_id"],payload["inputs"],payload["output_name"])
-    elif kind=="render.timeline":run_timeline_render(job_id,payload["timeline_id"])
+    elif kind=="render.timeline":run_timeline_render(job_id,payload["timeline_id"],payload.get("audio_preset","manual"))
     elif kind=="planning.breakdown":asyncio.run(execute_breakdown_job(job_id,payload["project_id"],payload["story_id"]))
     elif kind=="video.generate":asyncio.run(run_video_job(job_id,payload["shot_id"],payload["workflow"],payload["mode"],payload.get("prompt",""),payload.get("revision")))
     elif kind=="voice.generate":asyncio.run(run_voice_job(job_id,payload["scene_id"],payload["track_type"],payload["text"],payload.get("speaker","narrator"),payload.get("revision")))

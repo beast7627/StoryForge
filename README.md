@@ -1,5 +1,24 @@
 # StoryForge
 
+### Automatic audio exports
+
+In **Production Editor → Automatic audio**, choose Battle, Calm, or Narration
+only and render. StoryForge uses the latest movie timeline with video, or builds
+one from current approved shot visuals. The ordinary timeline **Render** action
+still uses only the manually placed audio. The automatic presets preserve that
+audio, fill missing scene speech with Piper when configured, and report skipped
+cues in the export result.
+
+For background sounds, point `STORYFORGE_AUDIO_LIBRARY` in `backend/.env` at a
+local folder you have cleared for your intended commercial use. Add audio files
+to named subfolders such as `wind`, `rain`, `roar`, `impact`, `debris`, `steps`,
+`music-battle`, and `music-calm`. Use loop-ready files for ambience and music.
+StoryForge reads this folder locally, and you keep the original license records.
+For optional MOSS effects, install the official OpenMOSS MOSS-SoundEffect v2
+inference environment separately, point `STORYFORGE_MOSS_PYTHON` at its Python
+executable, and set `STORYFORGE_MOSS_CHECKPOINT` to the local v2 checkpoint
+directory. The default device is CUDA. Restart the API and worker after setup.
+
 ### Backups and deleted project data
 
 Create a manual snapshot from a project's **Manage** page. StoryForge also saves a
