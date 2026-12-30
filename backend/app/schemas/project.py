@@ -7,6 +7,8 @@ from app.schemas.patch import NonNullPatch
 
 
 class ProjectCreate(BaseModel):
+    profile_version_id: str | None = None
+    production_prompt: str | None = Field(default=None, min_length=1, max_length=24000)
     name: str = Field(min_length=1, max_length=160)
     story_title: str = Field(min_length=1, max_length=200)
     description: str = Field(default="", max_length=5000)

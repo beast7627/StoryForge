@@ -8,6 +8,8 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.jobs.manager import settle_research_session
+from app.api.trainer import Brief, build_prompt, version_or_404
+from app.database.models import ProjectCreativeBrief
 
 from app.core.config import settings
 from app.database.connection import SessionLocal, get_db
@@ -267,6 +269,7 @@ def create_projects(session_id: str, payload: CreateProjectsRequest, db: Session
     missing = [idea_id for idea_id in payload.idea_ids if idea_id not in ideas]
     if missing:
         raise HTTPException(400, f"Unknown research ideas: {', '.join(missing)}")
+    version = version_or_404(db, payload.profile_version_id) if payload.profile_version_id else None
     preset = {"landscape": ("16:9", "1920x1080"), "portrait": ("9:16", "1080x1920"), "square": ("1:1", "1080x1080")}
     aspect_ratio, resolution = preset[payload.orientation]
     projects = []
@@ -287,6 +290,12 @@ def create_projects(session_id: str, payload: CreateProjectsRequest, db: Session
         )
         db.add(project)
         db.flush()
+        if version:
+            brief = Brief(topic=project.description.strip() or project.story_title,
+                          format=project.video_format, orientation=project.orientation,
+                          duration_seconds=project.target_duration_seconds)
+            db.add(ProjectCreativeBrief(project_id=project.id, version_id=version.id,
+                                        prompt=build_prompt(version, brief)))
         create_project_folders(project.id)
         outline="\n".join(f"{index}. {point}" for index,point in enumerate(idea.get("outline",[]),1))
         db.add(Story(project_id=project.id,title=project.story_title,premise=project.description,outline=outline))

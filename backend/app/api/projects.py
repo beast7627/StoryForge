@@ -11,6 +11,8 @@ from app.database.connection import get_db
 from app.database.models import Asset, AuditEvent, Chapter, Character, MemoryFact, Project, ProjectStatus, Scene, Shot, Story, Timeline, TimelineItem
 from app.schemas.project import ProjectCreate, ProjectRead, ProjectUpdate
 from app.production.metadata import parse_provenance
+from app.database.models import ProjectCreativeBrief
+from app.api.trainer import Brief, build_prompt, version_or_404
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
@@ -36,12 +38,24 @@ def list_projects(db: Session = Depends(get_db)) -> list[Project]:
 @router.post("", response_model=ProjectRead, status_code=status.HTTP_201_CREATED)
 def create_project(payload: ProjectCreate, db: Session = Depends(get_db)) -> Project:
     values=payload.model_dump()
+    version_id = values.pop("profile_version_id")
+    prompt = values.pop("production_prompt")
+    if prompt and not version_id:
+        raise HTTPException(422, "Choose a video profile for the production prompt")
+    version = version_or_404(db, version_id) if version_id else None
     presets={"landscape":("16:9","1920x1080"),"portrait":("9:16","1080x1920"),"square":("1:1","1080x1080")}
     values["aspect_ratio"],values["resolution"]=presets[values["orientation"]]
     values["target_duration_minutes"]=max(1,(values["target_duration_seconds"]+59)//60)
     project = Project(**values)
     db.add(project)
     db.flush()
+    if version:
+        brief = Brief(topic=project.description.strip() or project.story_title, audience=project.target_audience,
+                      format=project.video_format, orientation=project.orientation,
+                      duration_seconds=project.target_duration_seconds)
+        db.add(ProjectCreativeBrief(project_id=project.id, version_id=version.id,
+                                    prompt=prompt.strip() if prompt and prompt.strip() else build_prompt(version, brief)))
+        db.add(Story(project_id=project.id, title=project.story_title, premise=project.description))
     directory = _project_dir(project.id)
     for child in ("story", "characters", "locations", "chapters", "scenes", "shots", "images", "videos", "audio", "subtitles", "renders", "manifests", "exports"):
         (directory / child).mkdir(parents=True, exist_ok=True)
@@ -78,6 +92,9 @@ def duplicate_project(project_id: str, db: Session = Depends(get_db)) -> Project
     copy = Project(**fields, name=original.name[:160 - len(suffix)].rstrip() + suffix, status=ProjectStatus.DRAFT)
     db.add(copy)
     db.flush()
+    brief = db.get(ProjectCreativeBrief, original.id)
+    if brief:
+        db.add(ProjectCreativeBrief(project_id=copy.id, version_id=brief.version_id, prompt=brief.prompt))
     source, target = _project_dir(original.id), _project_dir(copy.id)
     if source.exists():
         shutil.copytree(source, target)

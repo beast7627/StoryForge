@@ -17,6 +17,8 @@ export function DraftPreview({ endpoint, label, disabled = false }: {
   const [output, setOutput] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [placeholdersOnly, setPlaceholdersOnly] = useState(false);
+  const storyDraft = endpoint.endsWith("/draft");
 
   useEffect(() => {
     let stopped = false;
@@ -68,7 +70,9 @@ export function DraftPreview({ endpoint, label, disabled = false }: {
     setJob(undefined);
     setJobId("");
     try {
-      const result = await api<{ job_id: string }>(endpoint, { method: "POST" });
+      const result = await api<{ job_id: string }>(endpoint, {
+        method: "POST", ...(storyDraft ? { body: JSON.stringify({ placeholders_only: placeholdersOnly }) } : {}),
+      });
       setJobId(result.job_id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not queue preview.");
@@ -77,6 +81,8 @@ export function DraftPreview({ endpoint, label, disabled = false }: {
   }
 
   return <div className="form">
+    {storyDraft && <label><input type="checkbox" checked={placeholdersOnly} disabled={busy}
+      onChange={event => setPlaceholdersOnly(event.target.checked)} /> Quick draft (skip new ComfyUI images)</label>}
     <button className="button" type="button" disabled={disabled || busy} onClick={start}>{label}</button>
     {busy && <p role="status">{job ? `${Math.round(job.progress)}% · ${job.message}` : "Queuing preview…"}</p>}
     {!busy && job && job.status !== "completed" && <p role="status">{job.message}</p>}

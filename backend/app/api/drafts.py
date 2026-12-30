@@ -2,6 +2,7 @@ import json
 import shutil
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -10,6 +11,10 @@ from app.database.connection import get_db
 from app.database.models import Asset, Job, JobStatus, Scene, Story
 
 router = APIRouter(tags=["draft previews"])
+
+
+class DraftOptions(BaseModel):
+    placeholders_only: bool = False
 
 
 def queue(db, project_id, kind, payload):
@@ -29,13 +34,16 @@ def queue(db, project_id, kind, payload):
 
 
 @router.post("/stories/{story_id}/draft", status_code=202)
-def create_draft(story_id: str, db: Session = Depends(get_db)):
+def create_draft(story_id: str, options: DraftOptions | None = None, db: Session = Depends(get_db)):
     story = db.get(Story, story_id)
     if not story:
         raise HTTPException(404, "Story not found")
     if not story.approved or not story.content.strip():
         raise HTTPException(409, "Save and approve a nonempty script first.")
-    return queue(db, story.project_id, "draft.build", {"story_id": story.id})
+    payload = {"story_id": story.id}
+    if options and options.placeholders_only:
+        payload["placeholders_only"] = True
+    return queue(db, story.project_id, "draft.build", payload)
 
 
 @router.post("/scenes/{scene_id}/preview", status_code=202)
@@ -57,7 +65,10 @@ def latest_scene_preview(scene_id: str, db: Session = Depends(get_db)):
 
 
 def latest_job(db, kind, payload):
-    job = db.scalar(select(Job).where(Job.job_type == kind, Job.payload == json.dumps(payload))
+    variants = [json.dumps(payload)]
+    if kind == "draft.build":
+        variants.append(json.dumps({**payload, "placeholders_only": True}))
+    job = db.scalar(select(Job).where(Job.job_type == kind, Job.payload.in_(variants))
                     .order_by(Job.created_at.desc(), Job.id.desc()).limit(1))
     return {"job_id": job.id if job else None}
 

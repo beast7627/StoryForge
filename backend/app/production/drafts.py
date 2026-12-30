@@ -83,7 +83,9 @@ async def scenes_for_draft(db, job, story, cancelled):
 
     job.message = "Planning scenes from the approved script"
     db.commit()
-    prompt = planning_prompt(story, story.project.target_duration_minutes, target_seconds=revision[-1])
+    brief = story.project.creative_brief
+    prompt = planning_prompt(story, story.project.target_duration_minutes, target_seconds=revision[-1],
+                             production_brief=brief.prompt if brief else "")
     plan = parse_plan(await OllamaProvider().generate(prompt))
     db.refresh(story)
     if await cancelled() or not story.approved or script_revision(story) != revision:
@@ -219,7 +221,8 @@ async def execute_draft(job_id, payload):
             root = (settings.projects_root.resolve() / project.id).resolve()
             destination = root / "renders"
             destination.mkdir(parents=True, exist_ok=True)
-            template = settings.draft_image_workflow.read_text(encoding="utf-8") if settings.draft_image_workflow else None
+            template = (settings.draft_image_workflow.read_text(encoding="utf-8")
+                        if settings.draft_image_workflow and not payload.get("placeholders_only") else None)
             with tempfile.TemporaryDirectory(dir=destination) as folder:
                 work = Path(folder)
                 parts = []

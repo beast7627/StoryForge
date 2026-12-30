@@ -185,7 +185,10 @@ def test_research_session_is_saved_without_calling_gemini(client):
     assert session["source_urls"]==["https://example.com/reference"]
     assert client.get(f"/api/v1/research/{session['id']}").json()["topic"]=="A cinematic universe timeline"
 
-def test_research_run_fails_honestly_without_gemini_key(client):
+def test_research_run_fails_honestly_without_gemini_key(client, monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "gemini_api_key", "")
     session=client.post("/api/v1/research",json={"topic":"A current entertainment topic"}).json()
     response=client.post(f"/api/v1/research/{session['id']}/run")
     assert response.status_code==503 and "STORYFORGE_GEMINI_API_KEY" in response.json()["detail"]

@@ -29,6 +29,7 @@ class JobStatus(str, enum.Enum):
 
 class Project(Base):
     __tablename__ = "projects"
+    creative_brief: Mapped["ProjectCreativeBrief | None"] = relationship(uselist=False, passive_deletes=True)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     name: Mapped[str] = mapped_column(String(160), index=True)
     story_title: Mapped[str] = mapped_column(String(200))
@@ -292,4 +293,36 @@ class TimelineItem(Base):
     __tablename__="timeline_items"
     id:Mapped[str]=mapped_column(String(36),primary_key=True,default=lambda:str(uuid.uuid4()));timeline_id:Mapped[str]=mapped_column(ForeignKey("timelines.id"),index=True);asset_id:Mapped[str]=mapped_column(ForeignKey("assets.id"),index=True);position:Mapped[int]=mapped_column(Integer);track:Mapped[str]=mapped_column(String(30));start_seconds:Mapped[float]=mapped_column(Float,default=0);duration_seconds:Mapped[float]=mapped_column(Float,default=0);transition:Mapped[str]=mapped_column(String(50),default="cut")
     timeline:Mapped[Timeline]=relationship(back_populates="items")
+
+
+class VideoProfile(Base):
+    __tablename__ = "video_profiles"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    name: Mapped[str] = mapped_column(String(160))
+    active_version_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+
+class VideoProfileVersion(Base):
+    __tablename__ = "video_profile_versions"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    profile_id: Mapped[str] = mapped_column(ForeignKey("video_profiles.id"), index=True)
+    guidelines: Mapped[str] = mapped_column(Text)
+    references_json: Mapped[str] = mapped_column(Text, default="[]")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ProjectCreativeBrief(Base):
+    __tablename__ = "project_creative_briefs"
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    version_id: Mapped[str] = mapped_column(ForeignKey("video_profile_versions.id"))
+    prompt: Mapped[str] = mapped_column(Text)
+
+
+class PromptTrainingExample(Base):
+    __tablename__ = "prompt_training_examples"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    version_id: Mapped[str] = mapped_column(ForeignKey("video_profile_versions.id"), index=True)
+    context: Mapped[str] = mapped_column(Text)
+    generated: Mapped[str] = mapped_column(Text)
+    approved: Mapped[str] = mapped_column(Text)
 

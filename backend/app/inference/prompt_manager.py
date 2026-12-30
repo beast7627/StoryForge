@@ -15,10 +15,12 @@ OPERATIONS = {
 
 def story_prompt(project: Project, story: Story, operation: str, instruction: str, canon: list[str]) -> str:
     canon_text = "\n".join(f"- {fact}" for fact in canon) or "- No canon facts recorded."
+    brief = f"\nProduction brief:\n{project.creative_brief.prompt}\n" if project.creative_brief else ""
     return f"""You are StoryForge's story editor. {OPERATIONS[operation]}
 Project genre: {project.genre}
 Target audience: {project.target_audience}
 Language: {project.language}
+{brief}
 User instruction: {instruction or 'Use best editorial judgment.'}
 Locked and recorded canon:
 {canon_text}

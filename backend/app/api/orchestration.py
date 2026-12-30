@@ -1,4 +1,5 @@
 import json
+from collections import Counter
 from pathlib import PurePosixPath
 from fastapi import APIRouter,Depends,HTTPException
 from pydantic import BaseModel,Field
@@ -125,12 +126,57 @@ def advance(run_id:str,db:Session=Depends(get_db)):
     db.commit();return view(item)
 @router.get("/projects/{project_id}/quality-report")
 def quality(project_id:str,db:Session=Depends(get_db)):
-    if not db.get(Project,project_id):raise HTTPException(404,"Project not found")
-    scenes=list(db.scalars(select(Scene).where(Scene.project_id==project_id)));issues=[]
-    if not scenes:issues.append({"severity":"error","message":"Project has no scenes"})
+    project = db.get(Project, project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+    scenes = project.scenes
+    shots = [shot for scene in scenes for shot in scene.shots]
+    duration = sum(shot.duration_seconds for shot in shots)
+    prompts = Counter(shot.visual_prompt.strip().casefold() for shot in shots if shot.visual_prompt.strip())
+    missing_visuals = 0
+    root = (settings.projects_root.resolve() / project_id).resolve()
+    issues = []
+
+    def issue(message, scene=None, shot=None, severity="warning"):
+        issues.append({"severity": severity, "message": message,
+                       "scene_id": scene.id if scene else None, "shot_id": shot.id if shot else None})
+
+    def visual_ready(shot):
+        for asset in shot.assets:
+            if asset.asset_type in {"image", "video"} and asset.approved and not asset.stale:
+                path = (root / asset.relative_path).resolve()
+                if root in path.parents and path.is_file():
+                    return True
+        return False
+
+    if not scenes:
+        issue("Project has no scenes", severity="error")
+    if shots and abs(duration - project.target_duration_seconds) > max(5, project.target_duration_seconds * .15):
+        issue("Planned shot duration differs from the project target.")
     for scene in scenes:
-        if not scene.shots:issues.append({"severity":"error","scene_id":scene.id,"message":"Scene has no shots"})
-        if not scene.approved:issues.append({"severity":"warning","scene_id":scene.id,"message":"Scene is not approved"})
+        if not scene.shots:
+            issue("Scene has no shots", scene, severity="error")
+        if not scene.approved:
+            issue("Scene is not approved", scene)
+        if project.narration_enabled and not scene.narration.strip():
+            issue("Scene has no narration text", scene)
+        if not (scene.description.strip() or scene.action.strip()):
+            issue("Add a description of how this scene advances the story", scene)
         for shot in scene.shots:
-            if not any(a.approved and not a.stale for a in shot.assets):issues.append({"severity":"warning","shot_id":shot.id,"message":"Shot has no current approved asset"})
-    return {"project_id":project_id,"passed":not any(x["severity"]=="error" for x in issues),"scene_count":len(scenes),"issues":issues}
+            if shot.duration_seconds > (12 if project.video_format == "short-form" else 30):
+                issue("Review this long shot for pacing", scene, shot)
+            if prompts[shot.visual_prompt.strip().casefold()] > 1:
+                issue("Visual prompt is repeated in another shot", scene, shot)
+            if not visual_ready(shot):
+                missing_visuals += 1
+                issue("Shot has no current approved visual file", scene, shot)
+    return {
+        "project_id": project_id, "scene_count": len(scenes), "shot_count": len(shots),
+        "passed": not any(item["severity"] == "error" for item in issues),
+        "issues": issues, "planned_seconds": duration, "target_seconds": project.target_duration_seconds,
+        "missing_visuals": missing_visuals, "draft_image_workflow_configured": bool(settings.draft_image_workflow),
+        "draft_image_requests_estimate": missing_visuals if settings.draft_image_workflow else 0,
+        "draft_visual_mode": "generated images" if settings.draft_image_workflow else "placeholder cards",
+        "draft_providers": ["FFmpeg"] + (["ComfyUI"] if settings.draft_image_workflow and missing_visuals else []),
+        "needs_scene_planning": not scenes,
+    }

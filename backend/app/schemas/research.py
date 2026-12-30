@@ -42,6 +42,7 @@ class ResearchRead(BaseModel):
 
 
 class CreateProjectsRequest(BaseModel):
+    profile_version_id: str | None = None
     idea_ids: list[str] = Field(min_length=1, max_length=12)
     video_format: str = Field(default="long-form", pattern="^(long-form|short-form)$")
     orientation: str = Field(default="landscape", pattern="^(landscape|portrait|square)$")
