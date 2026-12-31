@@ -192,17 +192,23 @@ def legacy_project_archives(directory, project_id, catalog_names):
             yield path
 
 
-def purge_orphan_storage(db, project_id, source):
-    """Explicitly discard an orphan and its backups. Staging exists only to roll back a failed move."""
+def purge_project_storage(db, project_id, source, *, live=False):
+    """Discard project files and backups, staging moves so failures can be rolled back."""
     parent = source.parent
     backup_dir = backup_root()
-    parking = parent / f".orphan-purge-{uuid.uuid4().hex}"
+    parking = parent / f".project-purge-{uuid.uuid4().hex}"
     moved = []
     staged = False
     try:
-        db.add(m.AuditEvent(action="project.orphan_storage_purged", entity_type="project", entity_id=project_id))
+        action = "project.purged" if live else "project.orphan_storage_purged"
+        db.add(m.AuditEvent(action=action, entity_type="project", entity_id=project_id))
         db.flush()
-        if db.get(m.Project, project_id):
+        project = db.get(m.Project, project_id)
+        if live:
+            if project is None:
+                raise HTTPException(404, "Project not found")
+            require_idle(db, project_id)
+        elif project is not None:
             raise HTTPException(409, "A live project now owns this folder.")
         catalog = db.scalars(select(m.ProjectBackup).where(m.ProjectBackup.project_id == project_id)).all()
         if any(not item.filename.startswith(f"{project_id}-") for item in catalog):
@@ -212,12 +218,15 @@ def purge_orphan_storage(db, project_id, source):
         paths.update(legacy_project_archives(backup_dir, project_id, catalog_names))
         parking.mkdir()
         staged = True
-        for index, path in enumerate([source, *sorted(path for path in paths if path.is_file())]):
+        sources = [source] if source.exists() or not live else []
+        for index, path in enumerate([*sources, *sorted(path for path in paths if path.is_file())]):
             destination = parking / str(index)
             path.rename(destination)
             moved.append((path, destination))
         for item in catalog:
             db.delete(item)
+        if project is not None:
+            db.delete(project)
         db.commit()
     except Exception as exc:
         db.rollback()
@@ -233,6 +242,6 @@ def purge_orphan_storage(db, project_id, source):
             raise OSError("Unsafe deletion staging path")
         shutil.rmtree(parking)
     except OSError:
-        log.exception("Could not fully purge orphan storage %s", project_id)
+        log.exception("Could not fully purge project storage %s", project_id)
         return {"backups_removed": len(paths), "cleanup_pending": True}
     return {"backups_removed": len(paths), "cleanup_pending": False}

@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.database.connection import get_db
 from app.database.models import AuditEvent, Project
-from app.production.backups import project_root, purge_orphan_storage, remove_backed_up_paths, write_backup
+from app.production.backups import project_root, purge_project_storage, remove_backed_up_paths, write_backup
 
 router = APIRouter(prefix="/projects/data-check", tags=["project data check"])
 
@@ -109,4 +109,4 @@ def checked_orphan(db, project_id, confirmed):
 @router.post("/orphan-folders/{project_id}/purge")
 def purge_orphan(project_id: str, payload: RemoveOrphan, db: Session = Depends(get_db)):
     source = checked_orphan(db, project_id, payload.confirm)
-    return purge_orphan_storage(db, project_id, source)
+    return purge_project_storage(db, project_id, source)

@@ -37,7 +37,7 @@ def test_deleted_project_removes_live_files_and_keeps_full_backup(client, monkey
     assert client.get(f"{endpoint}/manifest").json()["project_id"] == key
 
 
-def test_review_protects_backup_then_accepts_keep_or_explicit_purge(client, monkeypatch, tmp_path):
+def test_review_reminder_and_explicit_deletion_before_review(client, monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "projects_root", tmp_path)
     start = datetime(2026, 1, 1, tzinfo=timezone.utc)
     monkeypatch.setattr(models, "utcnow", lambda: start)
@@ -45,7 +45,13 @@ def test_review_protects_backup_then_accepts_keep_or_explicit_purge(client, monk
     key = project(client)
     first, second = [client.post(f"/api/v1/backups/projects/{key}").raise_for_status().json() for _ in range(2)]
     endpoint = f"/api/v1/backups/{first['id']}"
-    assert client.request("DELETE", endpoint, json={"confirm": True}).status_code == 409
+    assert first["can_delete"]
+    assert client.request("DELETE", endpoint, json={"confirm": False}).status_code == 409
+    assert client.request("DELETE", endpoint, json={"confirm": True}).status_code == 204
+    assert not (tmp_path / "_backups" / first["backup"]).exists()
+    assert client.get(f"/api/v1/projects/{key}").status_code == 200
+    first = client.post(f"/api/v1/backups/projects/{key}").raise_for_status().json()
+    endpoint = f"/api/v1/backups/{first['id']}"
     assert client.post(f"{endpoint}/keep").status_code == 409
     assert client.get("/api/v1/backups/review-due").json() == {"count": 0}
     monkeypatch.setattr(backup_api, "utcnow", lambda: start + timedelta(days=30))
@@ -58,6 +64,23 @@ def test_review_protects_backup_then_accepts_keep_or_explicit_purge(client, monk
     assert client.get("/api/v1/backups/review-due").json() == {"count": 0}
     assert client.get(f"{endpoint}/download").status_code == 200
     assert not (tmp_path / "_backups" / second["backup"]).exists()
+
+
+def test_purge_live_project_only_removes_its_own_backups(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "projects_root", tmp_path)
+    key, other = project(client), project(client)
+    owned, unrelated = [client.post(f"/api/v1/backups/projects/{value}").raise_for_status().json()
+                        for value in (key, other)]
+    base = f"/api/v1/projects/{key}"
+    assert client.post(f"{base}/purge").status_code == 409
+    assert client.get(base).status_code == 200
+    result = client.post(f"{base}/purge?confirm=true").raise_for_status().json()
+    assert result == {"backups_removed": 1, "cleanup_pending": False}
+    assert client.get(base).status_code == 404
+    assert not (tmp_path / key).exists()
+    assert not (tmp_path / "_backups" / owned["backup"]).exists()
+    assert (tmp_path / "_backups" / unrelated["backup"]).is_file()
+    assert [item["id"] for item in client.get("/api/v1/backups").json()] == [unrelated["id"]]
 
 
 def test_failed_backup_does_not_delete_project(client, monkeypatch, tmp_path):

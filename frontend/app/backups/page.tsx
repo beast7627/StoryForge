@@ -66,7 +66,7 @@ export default function Backups() {
 
   return <>
     <h1 className="title">Backups</h1>
-    <p>Download project snapshots, including saved records and media. Backups stay protected for at least 30 days. StoryForge asks you to review them after that.</p>
+    <p>Download or delete saved project snapshots at any time. StoryForge reminds you to review backups after 30 days.</p>
     <button className="button" type="button" disabled={busy} onClick={() => perform(load)}>Refresh backups</button>
     {error && <p className="card error" role="alert">{error}</p>}
     {restored && <div className="card" role="status">
@@ -100,7 +100,7 @@ export default function Backups() {
             else setManifest({ id: item.id, data: await api<Manifest>(`/backups/${item.id}/manifest`) });
           })}>{manifest?.id === item.id ? "Hide saved data" : "View saved data"}</button>
           {item.review_due && <button className="button" type="button" disabled={busy} onClick={() => review(item, true)}>Keep backup</button>}
-          {item.can_delete && <button className="button" type="button" disabled={busy} onClick={() => review(item, false)}>Delete permanently</button>}
+          {item.can_delete && <button className="button" type="button" disabled={busy} onClick={() => review(item, false)}>Delete backup</button>}
         </div>
         {manifest?.id === item.id && <details open>
           <summary>Project records in this backup</summary>

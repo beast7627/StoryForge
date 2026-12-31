@@ -11,7 +11,7 @@ from app.database.connection import get_db
 from app.database.models import Asset, AuditEvent, Chapter, Character, MemoryFact, Project, ProjectStatus, Scene, Shot, Story, Timeline, TimelineItem
 from app.schemas.project import ProjectCreate, ProjectRead, ProjectUpdate
 from app.production.metadata import parse_provenance
-from app.production.backups import require_idle, retain_before_delete
+from app.production.backups import project_root, purge_project_storage, require_idle, retain_before_delete
 from app.database.models import ProjectCreativeBrief
 from app.api.trainer import Brief, build_prompt, version_or_404
 
@@ -141,4 +141,11 @@ def delete_project(project_id: str, db: Session = Depends(get_db)) -> Response:
         _record(db, "project.deleted", project)
         db.delete(project)
     return Response(status_code=204)
+
+
+@router.post("/{project_id}/purge")
+def purge_project(project_id: str, confirm: bool = False, db: Session = Depends(get_db)):
+    if not confirm:
+        raise HTTPException(409, "Confirm permanent deletion of the project and its backups.")
+    return purge_project_storage(db, project_id, project_root(project_id), live=True)
 

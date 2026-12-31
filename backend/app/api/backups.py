@@ -31,7 +31,7 @@ def backup_view(item):
     return {"id": item.id, "project_id": item.project_id, "project_name": item.project_name,
             "backup": item.filename, "size_bytes": item.size_bytes, "reason": item.reason,
             "item_label": item.item_label, "created_at": utc(item.created_at), "review_at": utc(item.review_at),
-            "kept": item.kept_at is not None, "review_due": due and item.kept_at is None, "can_delete": due}
+            "kept": item.kept_at is not None, "review_due": due and item.kept_at is None, "can_delete": True}
 
 
 def backup_or_404(db, key):
@@ -96,7 +96,7 @@ def restore(key: str, payload: RestoreBackup, db: Session = Depends(get_db)):
 @router.post("/{key}/keep")
 def keep_backup(key: str, db: Session = Depends(get_db)):
     item = backup_or_404(db, key)
-    if not backup_view(item)["can_delete"]:
+    if utc(item.review_at) > utcnow():
         raise HTTPException(409, "This backup is still in its minimum retention period.")
     item.kept_at = utcnow()
     db.commit()
@@ -106,8 +106,8 @@ def keep_backup(key: str, db: Session = Depends(get_db)):
 @router.delete("/{key}", status_code=204)
 def delete_backup(key: str, payload: PurgeBackup, db: Session = Depends(get_db)):
     item = backup_or_404(db, key)
-    if not backup_view(item)["can_delete"] or not payload.confirm:
-        raise HTTPException(409, "Wait until the review date and confirm permanent deletion.")
+    if not payload.confirm:
+        raise HTTPException(409, "Confirm permanent deletion.")
     path = archive_path(item.filename)
     try:
         db.delete(item)
